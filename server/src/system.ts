@@ -18,6 +18,8 @@ export interface WaVersionInfo {
 
 const WA_VERSION_TTL_MS = 60 * 60 * 1000
 let waVersion: WaVersionInfo | undefined
+/** When the cached `waVersion` must be looked up again (shorter after a failed lookup). */
+let waVersionExpiresAt = 0
 
 /**
  * WhatsApp Web version the sockets advertise. WhatsApp eventually refuses clients
@@ -28,8 +30,28 @@ let waVersion: WaVersionInfo | undefined
 /** Sessions starting together (manager.init) share ONE lookup in flight. */
 let inflightWaVersion: Promise<WaVersionInfo> | undefined
 
+/** Each online lookup gets this long; the whole resolution never takes more than both. */
+const WA_LOOKUP_TIMEOUT_MS = 8000
+/** After a failed online lookup, try again this soon instead of waiting the full TTL. */
+const WA_VERSION_RETRY_MS = 5 * 60 * 1000
+
+/**
+ * Resolves with `undefined` when `promise` takes longer than `ms`. The AbortSignal we
+ * pass to the fetch helpers is not always honoured (upstream `fetchLatestBaileysVersion`
+ * drops it), and a lookup that never settles used to freeze every session: they all
+ * await the same in-flight promise before reconnecting (incident 2026-12-15, all
+ * sessions stuck in `close` for 2.5 days). A hard deadline here makes that impossible.
+ */
+const withDeadline = <T>(promise: Promise<T>, ms: number): Promise<T | undefined> => {
+	let timer: NodeJS.Timeout | undefined
+	const deadline = new Promise<undefined>(resolve => {
+		timer = setTimeout(() => resolve(undefined), ms)
+	})
+	return Promise.race([promise.catch(() => undefined), deadline]).finally(() => clearTimeout(timer))
+}
+
 export const resolveWaVersion = async (force = false): Promise<WaVersionInfo> => {
-	if (!force && waVersion && Date.now() - Date.parse(waVersion.resolvedAt) < WA_VERSION_TTL_MS) {
+	if (!force && waVersion && Date.now() < waVersionExpiresAt) {
 		return waVersion
 	}
 
@@ -45,19 +67,36 @@ const lookupWaVersion = async (): Promise<WaVersionInfo> => {
 	const pinned = process.env.WA_VERSION?.split('.').map(Number)
 	if (pinned?.length === 3 && pinned.every(n => Number.isInteger(n) && n >= 0)) {
 		waVersion = { version: pinned as WAVersion, source: 'env', resolvedAt: now }
+		waVersionExpiresAt = Date.now() + WA_VERSION_TTL_MS
 		return waVersion
 	}
 
-	const live = await fetchLatestWaWebVersion({ signal: AbortSignal.timeout(8000) }).catch(() => undefined)
+	const live = await withDeadline(
+		fetchLatestWaWebVersion({ signal: AbortSignal.timeout(WA_LOOKUP_TIMEOUT_MS) }),
+		WA_LOOKUP_TIMEOUT_MS + 1000
+	)
 	if (live?.isLatest) {
 		waVersion = { version: live.version, source: 'web.whatsapp.com', resolvedAt: now }
+		waVersionExpiresAt = Date.now() + WA_VERSION_TTL_MS
 		return waVersion
 	}
 
-	const master = await fetchLatestBaileysVersion({ signal: AbortSignal.timeout(8000) }).catch(() => undefined)
+	const master = await withDeadline(
+		fetchLatestBaileysVersion({ signal: AbortSignal.timeout(WA_LOOKUP_TIMEOUT_MS) }),
+		WA_LOOKUP_TIMEOUT_MS + 1000
+	)
 	if (master?.isLatest) {
 		waVersion = { version: master.version, source: 'baileys-master', resolvedAt: now }
+		waVersionExpiresAt = Date.now() + WA_VERSION_TTL_MS
 		logger.warn('could not read the live WhatsApp Web version; using upstream master')
+		return waVersion
+	}
+
+	// Offline right now: keep the last version that worked (an hour-old live version beats
+	// the bundled one) and try again soon, rather than pinning the fallback for an hour.
+	waVersionExpiresAt = Date.now() + WA_VERSION_RETRY_MS
+	if (waVersion && waVersion.source !== 'bundled') {
+		logger.warn({ source: waVersion.source }, 'could not resolve a WhatsApp Web version online; keeping the last one')
 		return waVersion
 	}
 
