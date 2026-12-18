@@ -24,8 +24,11 @@ const pathsFor = (id: string): SessionPaths => {
  * everything from disk on boot so a server restart transparently resumes sessions.
  * Emits 'update' (bubbled from any session) so the SSE layer can broadcast changes.
  */
+const WATCHDOG_INTERVAL_MS = 60 * 1000
+
 export class SessionManager extends EventEmitter {
 	private readonly sessions = new Map<string, Session>()
+	private watchdogTimer?: NodeJS.Timeout
 
 	async init(): Promise<void> {
 		await mkdir(config.dataDir, { recursive: true })
@@ -56,6 +59,14 @@ export class SessionManager extends EventEmitter {
 		}
 
 		logger.info({ count: this.sessions.size }, 'sessions restored from disk')
+
+		// Every minute, make sure each dropped session is actually trying to reconnect.
+		this.watchdogTimer = setInterval(() => {
+			for (const session of this.list()) {
+				session.watchdog()
+			}
+		}, WATCHDOG_INTERVAL_MS)
+		this.watchdogTimer.unref()
 	}
 
 	private async readMeta(id: string): Promise<SessionMeta | undefined> {
@@ -203,6 +214,11 @@ export class SessionManager extends EventEmitter {
 	}
 
 	async shutdown(): Promise<void> {
+		if (this.watchdogTimer) {
+			clearInterval(this.watchdogTimer)
+			this.watchdogTimer = undefined
+		}
+
 		await Promise.all(this.list().map(session => session.stop().catch(() => undefined)))
 	}
 }

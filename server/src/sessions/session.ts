@@ -205,6 +205,8 @@ const tsSeconds = (raw: RawMessage['messageTimestamp']): number | undefined => {
 }
 
 const RECONNECT_DELAY_MS = 3000
+/** A `start()` still running after this long is considered hung (see `watchdog`). */
+const START_HUNG_MS = 2 * 60 * 1000
 
 export interface SessionPaths {
 	root: string
@@ -233,6 +235,9 @@ export class Session extends EventEmitter {
 	private lastDisconnectReason?: string
 
 	private starting = false
+	private startingSince = 0
+	/** Bumped by the watchdog when it gives up on a hung `start()`, so that one bails out. */
+	private startGeneration = 0
 	private stopped = false
 	private reconnectTimer?: NodeJS.Timeout
 
@@ -315,6 +320,8 @@ export class Session extends EventEmitter {
 		}
 
 		this.starting = true
+		this.startingSince = Date.now()
+		const generation = ++this.startGeneration
 		this.stopped = false
 
 		try {
@@ -329,6 +336,9 @@ export class Session extends EventEmitter {
 			this.saveCreds = saveCreds
 
 			const { version } = await resolveWaVersion()
+			if (generation !== this.startGeneration || this.stopped) {
+				return // superseded by the watchdog (or stopped) while we were waiting
+			}
 
 			this.setStatus('connecting')
 
@@ -357,7 +367,9 @@ export class Session extends EventEmitter {
 			this.setStatus('close')
 			this.scheduleReconnect()
 		} finally {
-			this.starting = false
+			if (generation === this.startGeneration) {
+				this.starting = false
+			}
 		}
 	}
 
@@ -678,6 +690,33 @@ export class Session extends EventEmitter {
 			reason: this.lastDisconnectReason,
 			status: this.status
 		})
+	}
+
+	/**
+	 * Safety net, called every minute by the manager: a session that dropped must always
+	 * have a reconnect attempt in flight. If an `await` inside `start()` never settles the
+	 * `starting` flag stays up forever and every later reconnect returns early — the
+	 * session sits in `close` until someone restarts the server (incident 2026-12-15).
+	 * Never touches a session that is open, waiting for a QR, logged out or stopped.
+	 */
+	watchdog() {
+		if (this.stopped || this.status !== 'close' || this.reconnectTimer) {
+			return
+		}
+
+		if (this.starting) {
+			if (Date.now() - this.startingSince < START_HUNG_MS) {
+				return
+			}
+
+			logger.warn({ session: this.id, sinceMs: Date.now() - this.startingSince }, 'start() hung; retrying')
+			this.startGeneration++
+			this.starting = false
+		} else {
+			logger.warn({ session: this.id }, 'session closed with no reconnect scheduled; retrying')
+		}
+
+		this.scheduleReconnect()
 	}
 
 	private scheduleReconnect() {
