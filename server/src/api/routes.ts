@@ -511,6 +511,15 @@ export const createApiRouter = (manager: SessionManager): Router => {
 		})
 	)
 
+	// Message counts for the panel (today / 7 / 30 days, sent and received). Numbers only.
+	router.get(
+		'/sessions/:id/stats',
+		asyncHandler(async (req, res) => {
+			const tz = typeof req.query.tz === 'string' && /^[A-Za-z_]+\/[A-Za-z_/]+$/.test(req.query.tz) ? req.query.tz : undefined
+			res.json(await getScoped(req, req.params.id!).getStats(tz))
+		})
+	)
+
 	router.get(
 		'/sessions/:id/history',
 		asyncHandler(async (req, res) => {

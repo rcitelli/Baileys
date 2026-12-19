@@ -71,6 +71,111 @@ export const appendHistoryBatch = async (sessionId: string, entries: HistoryEntr
 	}
 }
 
+/** Message counts of one window (only numbers: no content, no contacts). */
+export interface HistoryWindow {
+	sent: number
+	received: number
+	/** distinct conversations with any message in the window */
+	chats: number
+}
+
+export interface HistoryStats {
+	today: HistoryWindow
+	days7: HistoryWindow
+	days30: HistoryWindow
+	/** epoch ms of the newest message (either direction) */
+	lastAt?: number
+	lastSentAt?: number
+	lastReceivedAt?: number
+}
+
+/**
+ * Counts of the last 30 days (the retention window) for the panel: sent/received today,
+ * in 7 and in 30 days. Messages are counted once (history sync can append a message that
+ * was already recorded live) and Status (`status@broadcast`) is left out. "Today" is the
+ * calendar day in `timeZone` (defaults to the server's).
+ */
+export const historyStats = async (sessionId: string, now = Date.now(), timeZone?: string): Promise<HistoryStats> => {
+	const empty = (): HistoryWindow => ({ sent: 0, received: 0, chats: 0 })
+	const stats: HistoryStats = { today: empty(), days7: empty(), days30: empty() }
+	const dir = historyDir(sessionId)
+	const cutoff30 = now - 30 * 86400_000
+	const cutoff7 = now - 7 * 86400_000
+	const dayKey = (t: number) => new Date(t).toLocaleDateString('en-CA', timeZone ? { timeZone } : undefined)
+	const todayKey = dayKey(now)
+	let files: string[]
+	try {
+		// one file per UTC day: take one extra day so the 30-day window is whole
+		const first = dayFileName(new Date(cutoff30 - 86400_000))
+		files = (await readdir(dir)).filter(f => f.endsWith('.jsonl') && f >= first)
+	} catch {
+		return stats
+	}
+
+	const seen = new Set<string>()
+	const chats = { today: new Set<string>(), days7: new Set<string>(), days30: new Set<string>() }
+	for (const file of files) {
+		let text: string
+		try {
+			text = await readFile(join(dir, file), 'utf-8')
+		} catch {
+			continue
+		}
+
+		for (const line of text.split('\n')) {
+			if (!line) {
+				continue
+			}
+
+			let e: HistoryEntry
+			try {
+				e = JSON.parse(line) as HistoryEntry
+			} catch {
+				continue
+			}
+
+			if (!e || typeof e.t !== 'number' || e.t < cutoff30 || e.t > now + 60_000 || e.chat === 'status@broadcast') {
+				continue
+			}
+
+			const key = e.id ? `${e.chat}|${e.id}` : undefined
+			if (key) {
+				if (seen.has(key)) {
+					continue
+				}
+
+				seen.add(key)
+			}
+
+			const windows: (keyof typeof chats)[] = ['days30']
+			if (e.t >= cutoff7) {
+				windows.push('days7')
+			}
+
+			if (dayKey(e.t) === todayKey) {
+				windows.push('today')
+			}
+
+			for (const w of windows) {
+				stats[w][e.dir === 'out' ? 'sent' : 'received']++
+				chats[w].add(e.chat)
+			}
+
+			stats.lastAt = Math.max(stats.lastAt ?? 0, e.t)
+			if (e.dir === 'out') {
+				stats.lastSentAt = Math.max(stats.lastSentAt ?? 0, e.t)
+			} else {
+				stats.lastReceivedAt = Math.max(stats.lastReceivedAt ?? 0, e.t)
+			}
+		}
+	}
+
+	stats.today.chats = chats.today.size
+	stats.days7.chats = chats.days7.size
+	stats.days30.chats = chats.days30.size
+	return stats
+}
+
 /** Return the most recent metadata records for a session, newest first. */
 export const queryHistory = async (sessionId: string, limit = 100): Promise<HistoryEntry[]> => {
 	const dir = historyDir(sessionId)
