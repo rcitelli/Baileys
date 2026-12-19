@@ -42,13 +42,20 @@ biblioteca. Acompanhe os lançamentos originais em
 ## Correções do upstream aplicadas antes do lançamento oficial
 
 Quando o projeto original tem uma correção importante que ainda não chegou ao `master`, ela é
-trazida para cá **sem alterar o conteúdo** — só o caminho dos arquivos, quando necessário. Assim,
-quando o upstream lançar a versão, o merge tende a ser trivial (a mesma mudança dos dois lados).
+trazida para cá **sem alterar o conteúdo**. Assim, quando o upstream lançar a versão, o merge
+tende a ser trivial.
 
-| Correção (upstream) | Origem | Arquivos | Por quê |
-|---|---|---|---|
-| `fix: honor signature results, scope device domains, keep sources text` (#2751) | branch `develop`, commit `fe0fcabfe9` | `src/Utils/crypto.ts`, `src/Utils/signal.ts`, testes, `.gitattributes` | **Segurança**: a verificação de assinatura aceitava assinaturas forjadas (handshake e pareamento). **Entrega**: dispositivos eram endereçados no servidor errado após um dispositivo "hosted". |
-| `chore: update WhatsApp Web version` | branch `update-version/stable`, commit `b304931dcc` | `src/Defaults/*`, `src/Utils/generics.ts` | Versão embutida do WhatsApp Web estava ~2 meses defasada. |
+No momento, nenhuma: as duas que existiam (#2751, assinaturas, e a versão do WhatsApp Web) já
+estão no upstream desde a sincronização com a **v7.2.4** (19/12/2026).
 
-Ao sincronizar com o upstream, confira se essas correções já estão no `master` oficial; se estiverem,
-nada a fazer — o merge resolve sozinho.
+## Estrutura desde a v7.2.4 (monorepo)
+
+O upstream virou um monorepo **pnpm** (`packages/baileys`, `libsignal`, `proto`, `core`,
+`voip`). O `server/Dockerfile` instala com `pnpm install --frozen-lockfile`, compila
+`libsignal` + `baileys` e usa `pnpm --filter baileys deploy --prod --legacy` para montar
+`lib/` + `node_modules/` no mesmo formato que o servidor sempre consumiu (`../../lib`).
+O `baileys-core` (ponte WASM) vem pré-compilado do registro, conferido pelo `dist.sha256`.
+
+Para sincronizar de novo: `git fetch upstream --tags && git merge vX.Y.Z`. Conflitos ficam nos
+arquivos da biblioteca (fique com o upstream) e em `.gitignore`/`.dockerignore` (mantenha as
+linhas do `server/`).
