@@ -79,6 +79,11 @@ export interface SessionInfo extends SessionMeta {
 	hasQr: boolean
 	lastConnectedAt?: string
 	lastDisconnectReason?: string
+	/** WhatsApp's DisconnectReason code of the last drop (401 logged out, 440 replaced, 403 forbidden, 408 lost…) */
+	lastDisconnectCode?: number
+	lastDisconnectAt?: string
+	/** Reconnect attempts since the last successful connection */
+	reconnectAttempts?: number
 }
 
 export interface CreateSessionInput {
