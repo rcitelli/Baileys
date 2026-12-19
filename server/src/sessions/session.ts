@@ -30,6 +30,7 @@ import {
 	appendHistory,
 	appendHistoryBatch,
 	type HistoryEntry,
+	historyStats,
 	oldestForChat,
 	oldestPerChat,
 	queryHistory
@@ -674,6 +675,10 @@ export class Session extends EventEmitter {
 
 	async getHistory(limit = 100) {
 		return queryHistory(this.id, limit)
+	}
+
+	async getStats(timeZone?: string) {
+		return historyStats(this.id, Date.now(), timeZone)
 	}
 
 	private async onConnectionUpdate(update: Partial<ConnectionState>) {
