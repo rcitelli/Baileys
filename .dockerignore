@@ -12,3 +12,5 @@ server/data
 server/dist
 server/.env
 **/*.log
+**/node_modules
+packages/*/lib

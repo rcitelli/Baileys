@@ -1,18 +1,22 @@
 # syntax=docker/dockerfile:1
 
-# ---- Stage 1: build the Baileys library (parent package) with Yarn 4 ----
+# ---- Stage 1: build the Baileys library (upstream pnpm monorepo, packages/*) ----
+# Since 7.x the upstream is a monorepo: baileys depends on the workspace packages
+# libsignal, protococktail and baileys-core (WASM bridge; its prebuilt, checksummed
+# artifacts are fetched by the root postinstall). `pnpm deploy` then lays out a
+# self-contained copy of `baileys` — lib/ + node_modules/ with the workspace packages
+# injected — in the same shape the server has always consumed (../../lib).
 FROM node:20-bookworm-slim AS baileys-build
-WORKDIR /app
+WORKDIR /repo
 RUN corepack enable
-# Build toolchain for any native dependency that compiles from source
 RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ ca-certificates \
 	&& rm -rf /var/lib/apt/lists/*
-COPY package.json yarn.lock .yarnrc.yml tsconfig.json tsconfig.build.json engine-requirements.js ./
-COPY WAProto ./WAProto
-COPY src ./src
-COPY scripts ./scripts
-RUN yarn install --immutable
-RUN yarn build
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY patches ./patches
+COPY packages ./packages
+RUN pnpm install --frozen-lockfile
+RUN pnpm run build
+RUN pnpm --filter baileys deploy --prod --legacy /app
 
 # ---- Stage 2: install the server's own web dependencies with npm ----
 FROM node:20-bookworm-slim AS server-deps

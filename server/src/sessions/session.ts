@@ -12,6 +12,7 @@ import makeWASocket, {
 	generateWAMessageFromContent,
 	getContentType,
 	isJidGroup,
+	isJidStatusBroadcast,
 	isLidUser,
 	isPnUser,
 	jidNormalizedUser,
@@ -29,6 +30,7 @@ import {
 	appendHistory,
 	appendHistoryBatch,
 	type HistoryEntry,
+	historyStats,
 	oldestForChat,
 	oldestPerChat,
 	queryHistory
@@ -204,7 +206,30 @@ const tsSeconds = (raw: RawMessage['messageTimestamp']): number | undefined => {
 	return undefined
 }
 
-const RECONNECT_DELAY_MS = 3000
+/**
+ * Reconnect delay. The first retry is quick (3 s) and doubles up to 60 s, with jitter,
+ * so an outage on WhatsApp's side is not hammered (a reconnect storm can get the number
+ * flagged) while a one-off drop still comes back in seconds.
+ */
+const RECONNECT_BASE_MS = 3000
+const RECONNECT_MAX_MS = 60_000
+/** Another client took over this login (440): back off hard instead of fighting it. */
+const RECONNECT_REPLACED_MS = 2 * 60_000
+/** 403 (forbidden / number restricted): retrying fast cannot help. */
+const RECONNECT_FORBIDDEN_MS = 5 * 60_000
+
+export function reconnectDelay(attempt: number, statusCode?: number, random: () => number = Math.random): number {
+	if (statusCode === DisconnectReason.connectionReplaced) {
+		return RECONNECT_REPLACED_MS
+	}
+
+	if (statusCode === DisconnectReason.forbidden) {
+		return RECONNECT_FORBIDDEN_MS
+	}
+
+	const base = Math.min(RECONNECT_MAX_MS, RECONNECT_BASE_MS * 2 ** Math.max(0, attempt))
+	return Math.round(base * (0.8 + 0.4 * random()))
+}
 /** A `start()` still running after this long is considered hung (see `watchdog`). */
 const START_HUNG_MS = 2 * 60 * 1000
 
@@ -233,6 +258,10 @@ export class Session extends EventEmitter {
 	private pushName?: string
 	private lastConnectedAt?: string
 	private lastDisconnectReason?: string
+	private lastDisconnectCode?: number
+	private lastDisconnectAt?: string
+	/** Consecutive reconnect attempts since the last `open` (drives the backoff). */
+	private reconnectAttempts = 0
 
 	private starting = false
 	private startingSince = 0
@@ -293,7 +322,10 @@ export class Session extends EventEmitter {
 			phoneNumber: this.jid ? this.jid.split('@')[0]?.split(':')[0] : undefined,
 			hasQr: Boolean(this.qrString) && this.status === 'qr',
 			lastConnectedAt: this.lastConnectedAt,
-			lastDisconnectReason: this.lastDisconnectReason
+			lastDisconnectReason: this.lastDisconnectReason,
+			lastDisconnectCode: this.lastDisconnectCode,
+			lastDisconnectAt: this.lastDisconnectAt,
+			reconnectAttempts: this.reconnectAttempts
 		}
 	}
 
@@ -357,7 +389,11 @@ export class Session extends EventEmitter {
 				// chunks (`syncType !== FULL`) — so only a few recent days ever surfaced.
 				// Process every chunk; receivers decide what to keep.
 				syncFullHistory: true,
-				shouldSyncHistoryMessage: () => true
+				shouldSyncHistoryMessage: () => true,
+				// Status (stories) is never used by the lines, and acking Status media was
+				// the cause of the stream errors that dropped the connection about every
+				// 50 minutes (12/2026). Ignore it at the source.
+				shouldIgnoreJid: jid => isJidStatusBroadcast(jid)
 			})
 
 			this.sock = sock
@@ -641,6 +677,10 @@ export class Session extends EventEmitter {
 		return queryHistory(this.id, limit)
 	}
 
+	async getStats(timeZone?: string) {
+		return historyStats(this.id, Date.now(), timeZone)
+	}
+
 	private async onConnectionUpdate(update: Partial<ConnectionState>) {
 		const { connection, lastDisconnect, qr } = update
 
@@ -666,12 +706,16 @@ export class Session extends EventEmitter {
 			this.pushName = this.sock?.user?.name
 			this.lastConnectedAt = new Date().toISOString()
 			this.lastDisconnectReason = undefined
+			this.lastDisconnectCode = undefined
+			this.reconnectAttempts = 0
 			this.setStatus('open')
 		}
 
 		if (connection === 'close') {
 			const statusCode = (lastDisconnect?.error as Boom | undefined)?.output?.statusCode
 			this.lastDisconnectReason = lastDisconnect?.error?.message ?? String(statusCode ?? 'unknown')
+			this.lastDisconnectCode = statusCode
+			this.lastDisconnectAt = new Date().toISOString()
 
 			if (statusCode === DisconnectReason.loggedOut) {
 				this.sock = undefined
@@ -680,7 +724,11 @@ export class Session extends EventEmitter {
 				logger.warn({ session: this.id }, 'session logged out from phone; credentials cleared, next start shows a QR')
 			} else {
 				this.setStatus('close')
-				this.scheduleReconnect()
+				if (statusCode === DisconnectReason.connectionReplaced || statusCode === DisconnectReason.forbidden) {
+					logger.warn({ session: this.id, statusCode }, 'session closed by WhatsApp; backing off before reconnecting')
+				}
+
+				this.scheduleReconnect(statusCode)
 			}
 		}
 
@@ -719,15 +767,17 @@ export class Session extends EventEmitter {
 		this.scheduleReconnect()
 	}
 
-	private scheduleReconnect() {
+	private scheduleReconnect(statusCode?: number) {
 		if (this.stopped || this.reconnectTimer) {
 			return
 		}
 
+		const delay = reconnectDelay(this.reconnectAttempts, statusCode ?? this.lastDisconnectCode)
+		this.reconnectAttempts++
 		this.reconnectTimer = setTimeout(() => {
 			this.reconnectTimer = undefined
 			void this.start()
-		}, RECONNECT_DELAY_MS)
+		}, delay)
 	}
 
 	private forward(event: WebhookEvent, data: unknown) {

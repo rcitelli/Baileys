@@ -1,0 +1,8 @@
+[Unit]
+Description=Vigia do hub Baileys (reinicia o contêiner travado)
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/baileys-vigia
