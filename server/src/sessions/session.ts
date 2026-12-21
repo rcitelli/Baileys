@@ -218,7 +218,14 @@ const RECONNECT_REPLACED_MS = 2 * 60_000
 /** 403 (forbidden / number restricted): retrying fast cannot help. */
 const RECONNECT_FORBIDDEN_MS = 5 * 60_000
 
+/** After pairing, WhatsApp asks for a restart (515) and rejects the new login if it waits. */
+const RECONNECT_RESTART_REQUIRED_MS = 500
+
 export function reconnectDelay(attempt: number, statusCode?: number, random: () => number = Math.random): number {
+	if (statusCode === DisconnectReason.restartRequired) {
+		return RECONNECT_RESTART_REQUIRED_MS
+	}
+
 	if (statusCode === DisconnectReason.connectionReplaced) {
 		return RECONNECT_REPLACED_MS
 	}
@@ -692,6 +699,8 @@ export class Session extends EventEmitter {
 				this.qrDataUrl = undefined
 			}
 
+			// A QR on screen is not a failure: the next drop starts the back-off from scratch.
+			this.reconnectAttempts = 0
 			this.setStatus('qr')
 		}
 
