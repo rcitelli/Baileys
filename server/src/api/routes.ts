@@ -226,7 +226,8 @@ export const createApiRouter = (manager: SessionManager): Router => {
 				webhookEvents: webhookEvents as WebhookEvent[] | undefined,
 				ownerAppId,
 				ownerSlug,
-				crivo: req.body?.crivo === true
+				crivo: req.body?.crivo === true,
+				conhecidos: req.body?.conhecidos
 			})
 			res.status(201).json(viewFor(req, session))
 		})
@@ -261,6 +262,19 @@ export const createApiRouter = (manager: SessionManager): Router => {
 			}
 
 			const session = await manager.setCrivo(getScoped(req, req.params.id!).id, ativo, (liberados ?? []).map(toJid))
+			res.json(viewFor(req, session))
+		})
+	)
+
+	router.put(
+		'/sessions/:id/crivo/conhecidos',
+		asyncHandler((req, res) => {
+			const session = getScoped(req, req.params.id!)
+			if (!Array.isArray(req.body?.conhecidos) || !session.getMeta().crivo) {
+				throw new Boom('Informe { conhecidos: string[] } numa linha com crivo', { statusCode: 400 })
+			}
+
+			session.setConhecidos(req.body.conhecidos)
 			res.json(viewFor(req, session))
 		})
 	)

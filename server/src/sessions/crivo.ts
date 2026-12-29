@@ -10,6 +10,8 @@ import { isJidBroadcast, isJidGroup, isJidNewsletter, jidNormalizedUser } from '
  *    o app perguntar ao dono. Nada disso é gravado aqui.
  * 3. `filtrarEventos`: o que ainda chegar (nota para si mesmo, contatos, grupos) é tirado
  *    dos eventos antes do histórico e do webhook.
+ *
+ * Ao parear, o pacote inicial do celular é comparado com quem a empresa conhece: ver `sugestoes.ts`.
  */
 export interface Crivo {
 	/** JIDs normalizados (número e LID) das conversas liberadas pelo dono. */
@@ -29,7 +31,7 @@ export interface ConversaNova {
 	ancora: { id: string; fromMe: boolean; timestamp: number; remoteJid: string }
 }
 
-const normal = (jid: string | null | undefined): string => (jid ? (jidNormalizedUser(jid) ?? '') : '')
+export const normal = (jid: string | null | undefined): string => (jid ? (jidNormalizedUser(jid) ?? '') : '')
 
 export const normalizarLiberados = (lista: unknown): string[] => {
 	if (!Array.isArray(lista)) {
@@ -48,7 +50,7 @@ export const normalizarLiberados = (lista: unknown): string[] => {
 }
 
 /** Conversa individual (número, LID ou as versões hospedadas deles). */
-const ehPessoa = (jid: string): boolean => /@(s\.whatsapp\.net|c\.us|lid|hosted|hosted\.lid)$/.test(jid) && !jid.startsWith('@')
+export const ehPessoa = (jid: string): boolean => /@(s\.whatsapp\.net|c\.us|lid|hosted|hosted\.lid)$/.test(jid) && !jid.startsWith('@')
 
 const ehConversa = (jid: string): boolean =>
 	ehPessoa(jid) || !!isJidGroup(jid) || !!isJidBroadcast(jid) || !!isJidNewsletter(jid) || jid.endsWith('@bot')

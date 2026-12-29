@@ -6,6 +6,8 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
+import { deflateSync } from 'node:zlib'
+import { proto } from '../wa.js'
 
 // A sessão de verdade, com um socket de mentira: o que uma conversa não liberada deixa no
 // disco e no webhook. O disco tem de ficar limpo; no webhook, só o envelope.
@@ -93,7 +95,7 @@ test('conversa não liberada não deixa rastro; liberada segue inteira', async (
 	assert.deepEqual(recebidos.map(r => r.event), ['messages.upsert'])
 	assert.ok((await lerTudo(config.dataDir)).includes('111@lid'))
 	await s.sendMessage(ANA, { text: 'oi' })
-	assert.deepEqual(s.getInfo().crivo, { ativo: true, liberados: 1 })
+	assert.deepEqual(s.getInfo().crivo, { ativo: true, liberados: 1, conhecidos: 0 })
 	assert.ok(!JSON.stringify(s.getInfo()).includes('5511911111111'))
 
 	// O que a biblioteca guarda na pasta de credenciais, por contato.
@@ -117,4 +119,82 @@ test('conversa não liberada não deixa rastro; liberada segue inteira', async (
 	assert.ok(!depois.includes('111@lid') && !depois.includes('5511911111111'))
 	assert.deepEqual((await readdir(auth)).sort(), daConta.sort())
 	await assert.rejects(s.sendMessage(ANA, { text: 'oi' }), /não liberada/)
+})
+
+test('sugestões ao parear: só quem a empresa conhece sai da memória', async () => {
+	const saida: string[] = []
+	const escrever = process.stdout.write.bind(process.stdout)
+	process.stdout.write = ((x: string | Uint8Array, ...r: []) => (saida.push(String(x)), escrever(x, ...r))) as typeof process.stdout.write
+	after(() => (process.stdout.write = escrever))
+
+	recebidos.length = 0
+	const manager = new SessionManager()
+	const url = `http://127.0.0.1:${(servidor.address() as AddressInfo).port}/w`
+	const BIA = '5511922222222@s.whatsapp.net'
+	const s = await manager.create({ id: 'dono2', webhookUrl: url, crivo: true, conhecidos: [ANA, BIA, '5511944444444@s.whatsapp.net', '1-2@g.us', 7] })
+	assert.deepEqual(s.getInfo().crivo, { ativo: true, liberados: 0, conhecidos: 3 })
+	const sock = {
+		ws: new EventEmitter(),
+		processar: undefined as unknown as (e: Record<string, unknown>) => Promise<void>,
+		ev: { process: (fn: never) => (sock.processar = fn) },
+		authState: { creds: { me: { id: '5511900000000:7@s.whatsapp.net', lid: '999:7@lid' } } },
+		signalRepository: { lidMapping: { getLIDForPN: async () => null, getPNForLID: async () => null } },
+		end: () => undefined
+	}
+	Object.assign(s as object, { sock, status: 'open' })
+	;(s as unknown as { bindEvents(x: unknown): void }).bindEvents(sock)
+
+	const m = (jid: string, id: string, t: number, extra: object = {}) => ({
+		message: { key: { remoteJid: jid, id, fromMe: false }, messageTimestamp: t, pushName: 'NomePerfil', message: { conversation: 'TextoSecreto' }, ...extra }
+	})
+	const pacote = (conversations: object[]) => ({
+		'messages.upsert': { type: 'append', messages: [{
+			key: { remoteJid: '5511900000000@s.whatsapp.net', id: 'H', fromMe: true },
+			message: { protocolMessage: { historySyncNotification: {
+				syncType: 0,
+				initialHistBootstrapInlinePayload: deflateSync(proto.HistorySync.encode(proto.HistorySync.fromObject({ syncType: 0, conversations })).finish())
+			} } }
+		}] }
+	})
+	const conversas = [
+		// Conhecida, escreve pelo LID; nome salvo no celular; a mais nova é a âncora.
+		{ id: '111@lid', pnJid: ANA, name: 'Ana Salva', messages: [m('111@lid', 'A1', 200), m('111@lid', 'A2', 300)] },
+		// Conhecida, sem nome salvo.
+		{ id: BIA, messages: [m(BIA, 'B1', 150)] },
+		// Conhecida, mas só com aviso do sistema: nunca conversaram.
+		{ id: '5511944444444@s.whatsapp.net', name: 'SoAviso', messages: [m('5511944444444@s.whatsapp.net', 'C1', 100, { message: undefined, messageStubType: 39 })] },
+		// Pessoal e grupo.
+		{ id: '5511933333333@s.whatsapp.net', name: 'NomeSecreto', messages: [m('5511933333333@s.whatsapp.net', 'P1', 400)] },
+		{ id: '1-2@g.us', name: 'GrupoSecreto', messages: [m('1-2@g.us', 'G1', 400)] }
+	]
+	await sock.processar(pacote(conversas))
+	await espera()
+
+	assert.deepEqual(recebidos.map(r => [r.event, r.data]), [['crivo.sugeridas', { conversas: [
+		{ jid: '111@lid', alt: ANA, nome: 'Ana Salva', em: 300, ancora: { id: 'A2', fromMe: false, timestamp: 300, remoteJid: '111@lid' } },
+		{ jid: BIA, nome: 'NomePerfil', em: 150, ancora: { id: 'B1', fromMe: false, timestamp: 150, remoteJid: BIA } }
+	] }]])
+	const rastro = (await lerTudo(join(config.dataDir, s.id))) + saida.join('')
+	for (const x of ['TextoSecreto', 'NomeSecreto', 'GrupoSecreto', 'SoAviso', 'Ana Salva', 'NomePerfil', '5511933333333', '5511911111111', '5511922222222', '111@lid']) {
+		assert.ok(!rastro.includes(x), x)
+	}
+	assert.equal(s.getContacts().length + s.getChats().length, 0)
+
+	// O pacote repetido não repete o aviso; sem a lista (crivo desligado e religado), nada sai.
+	await sock.processar(pacote(conversas))
+	await espera()
+	assert.equal(recebidos.length, 1)
+	await manager.setCrivo(s.id, false, undefined)
+	await manager.setCrivo(s.id, true, [])
+	await sock.processar(pacote(conversas))
+	await espera()
+	assert.equal(recebidos.length, 1)
+
+	// Um "pacote" vindo de outra pessoa é ignorado.
+	s.setConhecidos([ANA])
+	const falso = pacote(conversas)
+	falso['messages.upsert'].messages[0]!.key.fromMe = false
+	await sock.processar(falso)
+	await espera()
+	assert.ok(!recebidos.some(r => r.event === 'crivo.sugeridas' && r !== recebidos[0]))
 })

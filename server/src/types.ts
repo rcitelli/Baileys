@@ -31,6 +31,8 @@ export type WebhookEvent =
 	| 'crivo.nova'
 	/** Mesma ocasião, mas a pessoa já estava liberada (chegou por outro endereço). */
 	| 'crivo.lacuna'
+	/** Ao parear: conversas do celular com quem a empresa já conhece (sem texto). */
+	| 'crivo.sugeridas'
 
 export const ALL_WEBHOOK_EVENTS: WebhookEvent[] = [
 	'connection.update',
@@ -73,7 +75,7 @@ export interface SessionMeta {
 /** Runtime view of a session returned by the API */
 export interface SessionInfo extends Omit<SessionMeta, 'crivo'> {
 	/** Só a quantidade: a lista das conversas não sai pela API. */
-	crivo?: { ativo: true; liberados: number }
+	crivo?: { ativo: true; liberados: number; conhecidos: number }
 	/** Display name of the owning empresa (admin views only). */
 	ownerName?: string
 	status: SessionStatus
@@ -104,4 +106,6 @@ export interface CreateSessionInput {
 	ownerSlug?: string
 	/** Nasce com o crivo ligado (antes do QR). */
 	crivo?: boolean
+	/** Com crivo: números (JIDs) que a empresa conhece, para sugerir ao parear. Só na memória. */
+	conhecidos?: unknown
 }
