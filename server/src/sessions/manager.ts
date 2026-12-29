@@ -187,6 +187,10 @@ export class SessionManager extends EventEmitter {
 
 		await this.writeMeta(meta)
 		const session = this.instantiate(meta)
+		if (input.crivo) {
+			session.setConhecidos(input.conhecidos)
+		}
+
 		await session.start()
 		return session
 	}

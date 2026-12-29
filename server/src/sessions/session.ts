@@ -8,6 +8,7 @@ import makeWASocket, {
 	Browsers,
 	type ConnectionState,
 	DisconnectReason,
+	downloadAndProcessHistorySyncNotification,
 	generateMessageIDV2,
 	generateWAMessageFromContent,
 	getContentType,
@@ -47,6 +48,7 @@ import { resolveWaVersion } from '../system.js'
 import type { SessionInfo, SessionMeta, SessionStatus, WebhookEvent } from '../types.js'
 import { dispatchWebhook } from '../webhooks/dispatcher.js'
 import { aprenderApelido, conversaNova, deveIgnorar, enderecos, filtrarChaves, filtrarEventos, liberada } from './crivo.js'
+import { normalizarConhecidos, type Pacote, PACOTES_INICIAIS, sugerir, type Sugestao } from './sugestoes.js'
 import { summarizeMessage } from './serialize.js'
 
 interface ContactLite {
@@ -119,6 +121,8 @@ export interface HistoryAnchor {
 
 /** WhatsApp caps each on-demand history request at 50 messages. */
 const MAX_ON_DEMAND = 50
+/** Quanto tempo a lista de quem a empresa conhece fica na memória (os pacotes chegam em minutos). */
+const VALIDADE_CONHECIDOS_MS = 24 * 60 * 60 * 1000
 /** syncType of an on-demand (single chat) history reply */
 const SYNC_ON_DEMAND = 6
 
@@ -304,6 +308,13 @@ export class Session extends EventEmitter {
 	}
 	private backfillStop = false
 
+	/** Com crivo: quem a empresa já conhece, para sugerir ao parear. Só na memória. */
+	private conhecidos: Set<string> = new Set()
+	private esquecerConhecidos?: NodeJS.Timeout
+	/** Conversa já sugerida → data da última mensagem enviada ao app (os pacotes repetem). */
+	private readonly sugeridas = new Map<string, number>()
+	private comparacao: Promise<void> = Promise.resolve()
+
 	constructor(meta: SessionMeta, paths: SessionPaths) {
 		super()
 		this.id = meta.id
@@ -334,9 +345,72 @@ export class Session extends EventEmitter {
 			}
 
 			this.interactiveLog.splice(0)
+		} else {
+			this.setConhecidos([])
 		}
 
 		this.emit('update')
+	}
+
+	setConhecidos(lista: unknown): void {
+		clearTimeout(this.esquecerConhecidos)
+		this.conhecidos = normalizarConhecidos(lista)
+		this.sugeridas.clear()
+		if (this.conhecidos.size) {
+			this.esquecerConhecidos = setTimeout(() => this.setConhecidos([]), VALIDADE_CONHECIDOS_MS)
+			this.esquecerConhecidos.unref()
+		}
+	}
+
+	/**
+	 * O aviso do pacote inicial do celular (a biblioteca não o abre em linha com crivo). Um de
+	 * cada vez, e só o que veio da própria conta: ninguém de fora consegue mandar um.
+	 */
+	private compararPacotes(recebidos: Record<string, unknown>): void {
+		const upsert = recebidos['messages.upsert'] as { messages?: WAMessage[] } | undefined
+		for (const m of upsert?.messages ?? []) {
+			const aviso = m.key?.fromMe ? m.message?.protocolMessage?.historySyncNotification : undefined
+			if (aviso && this.conhecidos.size && PACOTES_INICIAIS.includes(Number(aviso.syncType))) {
+				this.comparacao = this.comparacao.then(() => this.compararPacote(aviso))
+			}
+		}
+	}
+
+	private async compararPacote(aviso: proto.Message.IHistorySyncNotification): Promise<void> {
+		for (let tentativa = 1; tentativa <= 3; tentativa++) {
+			try {
+				const pacote = (await downloadAndProcessHistorySyncNotification(aviso, {})) as unknown as Pacote
+				const { crivo } = this.meta
+				if (crivo) {
+					await this.enviarSugestoes(sugerir(pacote, this.conhecidos, crivo, this.eu()))
+				}
+
+				return
+			} catch {
+				// Sem o texto do erro: ele poderia citar uma conversa.
+				logger.warn({ session: this.id, syncType: aviso.syncType, tentativa }, 'crivo: pacote inicial não comparado')
+				await sleep(2_000 * tentativa)
+			}
+		}
+	}
+
+	private async enviarSugestoes(todas: Sugestao[]): Promise<void> {
+		const novas = todas.filter(s => s.em > (this.sugeridas.get(s.jid) ?? -1))
+		const { webhookUrl } = this.meta
+		for (let i = 0; webhookUrl && i < novas.length; i += 50) {
+			const conversas = novas.slice(i, i + 50)
+			const ok = await dispatchWebhook(webhookUrl, {
+				sessionId: this.id,
+				event: 'crivo.sugeridas',
+				timestamp: new Date().toISOString(),
+				data: { conversas }
+			})
+			if (ok) {
+				conversas.forEach(s => this.sugeridas.set(s.jid, s.em))
+			}
+		}
+
+		logger.info({ session: this.id, sugeridas: novas.length }, 'crivo: pacote inicial comparado')
 	}
 
 	/** O LID de cada número liberado (e vice-versa), pelo que a sessão já conhece. */
@@ -381,7 +455,7 @@ export class Session extends EventEmitter {
 		const { crivo, ...meta } = this.meta
 		return {
 			...meta,
-			...(crivo ? { crivo: { ativo: true as const, liberados: crivo.liberados.length } } : {}),
+			...(crivo ? { crivo: { ativo: true as const, liberados: crivo.liberados.length, conhecidos: this.conhecidos.size } } : {}),
 			status: this.status,
 			jid: this.jid,
 			pushName: this.pushName,
@@ -461,9 +535,10 @@ export class Session extends EventEmitter {
 				// library asks for the full history but, by default, DISCARDS the FULL
 				// chunks (`syncType !== FULL`) — so only a few recent days ever surfaced.
 				// Process every chunk; receivers decide what to keep.
-				// With the owner's screening (crivo) nothing is downloaded at pairing: only the
-				// on-demand history of a chat they released.
-				syncFullHistory: !this.meta.crivo,
+				// With the owner's screening (crivo) the library opens nothing at pairing, only the
+				// on-demand history of a chat they released; `compararPacotes` looks at the initial
+				// chunks in memory, just to suggest whom the company already knows.
+				syncFullHistory: true,
 				shouldSyncHistoryMessage: m => !this.meta.crivo || m.syncType === SYNC_ON_DEMAND,
 				// Status (stories) is never used by the lines, and acking Status media was
 				// the cause of the stream errors that dropped the connection about every
@@ -502,6 +577,10 @@ export class Session extends EventEmitter {
 		})
 
 		sock.ev.process(async recebidos => {
+			if (this.meta.crivo) {
+				this.compararPacotes(recebidos)
+			}
+
 			const events = (this.meta.crivo ? filtrarEventos(this.meta.crivo, recebidos) : recebidos) as typeof recebidos
 			if (events['creds.update']) {
 				await this.saveCreds?.()
@@ -814,6 +893,7 @@ export class Session extends EventEmitter {
 
 			if (statusCode === DisconnectReason.loggedOut) {
 				this.sock = undefined
+				this.setConhecidos([])
 				await this.resetAuth()
 				this.setStatus('logged_out')
 				logger.warn({ session: this.id }, 'session logged out from phone; credentials cleared, next start shows a QR')
@@ -1670,6 +1750,7 @@ export class Session extends EventEmitter {
 		}
 
 		this.sock = undefined
+		this.setConhecidos([])
 		await this.resetAuth()
 		this.setStatus('logged_out')
 	}
