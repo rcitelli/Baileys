@@ -867,7 +867,9 @@ export class Session extends EventEmitter {
 			return
 		}
 
-		const delay = reconnectDelay(this.reconnectAttempts, statusCode ?? this.lastDisconnectCode)
+		// O atalho do 515 vale só na hora dele: se o `start()` falhou depois, espera crescente.
+		const anterior = this.lastDisconnectCode === DisconnectReason.restartRequired ? undefined : this.lastDisconnectCode
+		const delay = reconnectDelay(this.reconnectAttempts, statusCode ?? anterior)
 		this.reconnectAttempts++
 		this.reconnectTimer = setTimeout(() => {
 			this.reconnectTimer = undefined

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { mkdtemp, readdir, readFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -96,9 +96,25 @@ test('conversa não liberada não deixa rastro; liberada segue inteira', async (
 	assert.deepEqual(s.getInfo().crivo, { ativo: true, liberados: 1 })
 	assert.ok(!JSON.stringify(s.getInfo()).includes('5511911111111'))
 
+	// O que a biblioteca guarda na pasta de credenciais, por contato.
+	const auth = join(config.dataDir, s.id, 'auth')
+	await mkdir(auth, { recursive: true })
+	const daConta = ['creds.json', 'pre-key-1.json', 'app-state-sync-key-AAA.json', 'session-5511900000000.0.json', 'device-list-999.json']
+	const daAna = ['session-111_1.0.json', 'session-5511911111111.0.json', 'device-list-111.json', 'identity-key-111_1.0.json',
+		'lid-mapping-5511911111111.json', 'lid-mapping-111_reverse.json', 'tctoken-111@lid.json',
+		'message-secret-111@lid_111@lid_AB.json', 'message-secret-111@lid_111@lid_AB.json.bak']
+	const deOutros = ['lid-mapping-5511933333333.json', 'session-777_1.0.json', 'sender-key-1-2@g.us--777_1.0.json', 'tctoken-__index.json']
+	for (const n of [...daConta, ...daAna, ...deOutros]) {
+		await writeFile(join(auth, n), n === 'creds.json' ? JSON.stringify({ me: sock.authState.creds.me }) : '{}')
+	}
+
+	await manager.setCrivo(s.id, true, [ANA])
+	assert.deepEqual((await readdir(auth)).sort(), [...daConta, ...daAna].sort())
+
 	// Mudou de ideia: o registro local dela some.
 	await manager.setCrivo(s.id, true, [])
 	const depois = await lerTudo(config.dataDir)
 	assert.ok(!depois.includes('111@lid') && !depois.includes('5511911111111'))
+	assert.deepEqual((await readdir(auth)).sort(), daConta.sort())
 	await assert.rejects(s.sendMessage(ANA, { text: 'oi' }), /não liberada/)
 })

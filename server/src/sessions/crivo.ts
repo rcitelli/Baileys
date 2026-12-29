@@ -111,6 +111,12 @@ type Gravaveis = Record<string, Record<string, unknown> | undefined>
  * número ↔ LID: só ficam os dos liberados e os da própria conta (o resto vive na memória).
  */
 export const filtrarChaves = (crivo: Crivo, dados: Gravaveis, eu: Array<string | null | undefined>): Gravaveis => {
+	if (dados.tctoken?.__index) {
+		// A lista de todos os contatos com `tctoken` (só serve para a faxina da biblioteca).
+		const { __index: _, ...tctoken } = dados.tctoken
+		dados = { ...dados, tctoken }
+	}
+
 	const pares = dados['lid-mapping']
 	if (!pares) {
 		return dados
@@ -171,6 +177,15 @@ export const conversaNova = (
 	}
 }
 
+/** Registro de ligação (perdida ou em curso): o crivo deixa ligações sempre de fora. */
+const ehLigacao = (bruta: object): boolean => {
+	const m = bruta as { messageStubType?: unknown; message?: Record<string, unknown> | null }
+	return (
+		[40, 41, 45, 46].includes(Number(m.messageStubType)) || // CALL_MISSED_*
+		['call', 'callLogMesssage'].some(k => !!m.message?.[k])
+	)
+}
+
 type Chave = { remoteJid?: string | null; remoteJidAlt?: string | null }
 
 /**
@@ -187,7 +202,7 @@ export const filtrarEventos = (crivo: Crivo, eventos: Record<string, unknown>): 
 	}
 
 	const upsert = eventos['messages.upsert'] as { messages?: Array<{ key?: Chave }> } | undefined
-	const mensagens = upsert?.messages?.filter(m => passa(m.key)) ?? []
+	const mensagens = upsert?.messages?.filter(m => passa(m.key) && !ehLigacao(m)) ?? []
 	if (mensagens.length) {
 		out['messages.upsert'] = { ...upsert, messages: mensagens }
 	}
@@ -209,7 +224,7 @@ export const filtrarEventos = (crivo: Crivo, eventos: Record<string, unknown>): 
 	const hist = eventos['messaging-history.set'] as { messages?: Array<{ key?: Chave }> } | undefined
 	if (hist) {
 		// `chats`/`contacts` trazem nomes de outras conversas: nunca passam.
-		out['messaging-history.set'] = { ...hist, messages: hist.messages?.filter(m => passa(m.key)) ?? [], chats: [], contacts: [] }
+		out['messaging-history.set'] = { ...hist, messages: hist.messages?.filter(m => passa(m.key) && !ehLigacao(m)) ?? [], chats: [], contacts: [] }
 	}
 
 	return out

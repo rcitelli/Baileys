@@ -6,6 +6,7 @@ import { config } from '../config.js'
 import { logger } from '../logger.js'
 import { ALL_WEBHOOK_EVENTS, type CreateSessionInput, type SessionMeta, type WebhookEvent } from '../types.js'
 import { purgeHistory } from '../history.js'
+import { purgeChaves } from './chaves.js'
 import { apelidosVivos, liberada, normalizarLiberados } from './crivo.js'
 import { Session, type SessionPaths } from './session.js'
 
@@ -220,6 +221,7 @@ export class SessionManager extends EventEmitter {
 		await this.persist(session)
 		if (depois) {
 			await purgeHistory(id, chat => !liberada(depois, chat))
+			await purgeChaves(pathsFor(id).authDir, depois)
 		}
 
 		if (!antes !== !depois && !['idle', 'logged_out'].includes(session.getInfo().status)) {

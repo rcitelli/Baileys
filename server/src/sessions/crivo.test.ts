@@ -82,6 +82,19 @@ test('eventos: nada de conversa não liberada passa', () => {
 	assert.equal(Object.keys(filtrarEventos({ liberados: [] }, { 'messages.upsert': { messages: [m(ANA)] } })).length, 0)
 })
 
+test('ligação perdida de quem está liberado também fica de fora', () => {
+	const out = filtrarEventos(crivo, {
+		'messages.upsert': {
+			type: 'notify',
+			messages: [
+				{ key: { remoteJid: ANA }, messageStubType: 40 },
+				{ key: { remoteJid: ANA }, message: { call: { callKey: 'x' } } }
+			]
+		}
+	})
+	assert.deepEqual(out, {})
+})
+
 test('disco: a agenda do celular não é gravada', () => {
 	const out = filtrarChaves(crivo, {
 		'lid-mapping': { '5511922222222': '222', '222_reverse': '5511922222222', '5511911111111': '111', '111_reverse': '5511911111111', '999_reverse': '5511900000000' },
