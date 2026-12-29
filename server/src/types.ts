@@ -27,6 +27,10 @@ export type WebhookEvent =
 	| 'groups.update'
 	| 'group-participants.update'
 	| 'call'
+	/** Linha com crivo: alguém não liberado escreveu (só nome, número e hora). Sempre enviado. */
+	| 'crivo.nova'
+	/** Mesma ocasião, mas a pessoa já estava liberada (chegou por outro endereço). */
+	| 'crivo.lacuna'
 
 export const ALL_WEBHOOK_EVENTS: WebhookEvent[] = [
 	'connection.update',
@@ -60,12 +64,16 @@ export interface SessionMeta {
 	name: string
 	webhookUrl?: string
 	webhookEvents: WebhookEvent[]
+	/** Presente = só as conversas liberadas pelo dono são abertas (ver `sessions/crivo.ts`). */
+	crivo?: { liberados: string[]; apelidos?: Record<string, string> }
 	createdAt: string
 	updatedAt: string
 }
 
 /** Runtime view of a session returned by the API */
-export interface SessionInfo extends SessionMeta {
+export interface SessionInfo extends Omit<SessionMeta, 'crivo'> {
+	/** Só a quantidade: a lista das conversas não sai pela API. */
+	crivo?: { ativo: true; liberados: number }
 	/** Display name of the owning empresa (admin views only). */
 	ownerName?: string
 	status: SessionStatus
@@ -94,4 +102,6 @@ export interface CreateSessionInput {
 	/** Owning empresa — set by the operator when creating on a tenant's behalf. */
 	ownerAppId?: string
 	ownerSlug?: string
+	/** Nasce com o crivo ligado (antes do QR). */
+	crivo?: boolean
 }

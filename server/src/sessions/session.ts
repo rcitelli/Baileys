@@ -46,6 +46,7 @@ import { logger } from '../logger.js'
 import { resolveWaVersion } from '../system.js'
 import type { SessionInfo, SessionMeta, SessionStatus, WebhookEvent } from '../types.js'
 import { dispatchWebhook } from '../webhooks/dispatcher.js'
+import { aprenderApelido, conversaNova, deveIgnorar, enderecos, filtrarChaves, filtrarEventos, liberada } from './crivo.js'
 import { summarizeMessage } from './serialize.js'
 
 interface ContactLite {
@@ -320,9 +321,67 @@ export class Session extends EventEmitter {
 		return this.getMeta()
 	}
 
+	/** Troca o crivo (ver `crivo.ts`) e esquece da memória quem não está liberado. */
+	setCrivo(crivo: SessionMeta['crivo']): void {
+		this.meta = { ...this.meta, crivo, updatedAt: new Date().toISOString() }
+		if (crivo) {
+			for (const mapa of [this.contacts, this.chats]) {
+				for (const jid of [...mapa.keys()]) {
+					if (!liberada(crivo, jid)) {
+						mapa.delete(jid)
+					}
+				}
+			}
+
+			this.interactiveLog.splice(0)
+		}
+
+		this.emit('update')
+	}
+
+	/** O LID de cada número liberado (e vice-versa), pelo que a sessão já conhece. */
+	async completarApelidos(): Promise<void> {
+		for (const jid of this.meta.crivo?.liberados ?? []) {
+			const outro = (await this.chatJidCandidates(jid)).find(j => j !== jid)
+			this.aprender(jid, outro)
+		}
+	}
+
+	private aprender(a?: string | null, b?: string | null): boolean {
+		const novo = this.meta.crivo && aprenderApelido(this.meta.crivo, a, b)
+		if (!novo) {
+			return false
+		}
+
+		this.meta = { ...this.meta, crivo: novo }
+		this.emit('update') // o manager grava
+		return true
+	}
+
+	private eu(): Array<string | undefined> {
+		const me = this.sock?.authState.creds.me ?? this.sock?.user
+		return [me?.id, me?.lid]
+	}
+
+	/** Linha com crivo: só fala com (e lê de) quem o dono liberou. */
+	private async exigirLiberada(target: string): Promise<void> {
+		const { crivo } = this.meta
+		if (crivo && !liberada(crivo, ...(await this.chatJidCandidates(target)))) {
+			throw new Boom('Conversa não liberada pelo dono desta linha', { statusCode: 403 })
+		}
+	}
+
+	private recusarComCrivo(): void {
+		if (this.meta.crivo) {
+			throw new Boom('Indisponível em linha com crivo do dono', { statusCode: 403 })
+		}
+	}
+
 	getInfo(): SessionInfo {
+		const { crivo, ...meta } = this.meta
 		return {
-			...this.meta,
+			...meta,
+			...(crivo ? { crivo: { ativo: true as const, liberados: crivo.liberados.length } } : {}),
 			status: this.status,
 			jid: this.jid,
 			pushName: this.pushName,
@@ -381,26 +440,36 @@ export class Session extends EventEmitter {
 
 			this.setStatus('connecting')
 
+			// Com crivo, a biblioteca não registra nada: os erros dela citam números.
+			const log = logger.child({ session: this.id }, this.meta.crivo ? { level: 'silent' } : {})
+			const chaves: typeof state.keys = {
+				...state.keys,
+				set: dados =>
+					state.keys.set(this.meta.crivo ? (filtrarChaves(this.meta.crivo, dados, this.eu()) as typeof dados) : dados)
+			}
 			const sock = makeWASocket({
 				version,
-				logger: logger.child({ session: this.id }),
+				logger: log,
 				browser: Browsers.ubuntu('Chrome'),
 				markOnlineOnConnect: config.session.markOnlineOnConnect,
 				auth: {
 					creds: state.creds,
-					keys: makeCacheableSignalKeyStore(state.keys, logger.child({ session: this.id }))
+					keys: makeCacheableSignalKeyStore(chaves, log)
 				},
 				generateHighQualityLinkPreview: true,
 				// Old conversations (with content) arrive in `messaging-history.set`. The
 				// library asks for the full history but, by default, DISCARDS the FULL
 				// chunks (`syncType !== FULL`) — so only a few recent days ever surfaced.
 				// Process every chunk; receivers decide what to keep.
-				syncFullHistory: true,
-				shouldSyncHistoryMessage: () => true,
+				// With the owner's screening (crivo) nothing is downloaded at pairing: only the
+				// on-demand history of a chat they released.
+				syncFullHistory: !this.meta.crivo,
+				shouldSyncHistoryMessage: m => !this.meta.crivo || m.syncType === SYNC_ON_DEMAND,
 				// Status (stories) is never used by the lines, and acking Status media was
 				// the cause of the stream errors that dropped the connection about every
 				// 50 minutes (12/2026). Ignore it at the source.
-				shouldIgnoreJid: jid => isJidStatusBroadcast(jid)
+				shouldIgnoreJid: jid =>
+					isJidStatusBroadcast(jid) || (!!this.meta.crivo && deveIgnorar(this.meta.crivo, jid, this.eu()))
 			})
 
 			this.sock = sock
@@ -417,7 +486,23 @@ export class Session extends EventEmitter {
 	}
 
 	private bindEvents(sock: WASocket) {
-		sock.ev.process(async events => {
+		// Só o envelope (nome, número, hora): a mensagem em si é descartada sem abrir.
+		// `prepend`: o apelido precisa ser aprendido antes de a biblioteca decidir descartar.
+		sock.ws.prependListener('CB:message', (node: { attrs: Record<string, string | undefined> }) => {
+			if (!this.meta.crivo) {
+				return
+			}
+
+			const { jid, alt } = enderecos(node.attrs, this.eu())
+			this.aprender(jid, alt)
+			const nova = conversaNova(this.meta.crivo, node.attrs, this.eu())
+			if (nova) {
+				void this.avisarNova(nova)
+			}
+		})
+
+		sock.ev.process(async recebidos => {
+			const events = (this.meta.crivo ? filtrarEventos(this.meta.crivo, recebidos) : recebidos) as typeof recebidos
 			if (events['creds.update']) {
 				await this.saveCreds?.()
 				this.forward('creds.update', {})
@@ -608,6 +693,7 @@ export class Session extends EventEmitter {
 	 * here can still be dropped silently by WhatsApp.
 	 */
 	async sendInteractive(jid: string, spec: InteractiveSpec, recipeName?: unknown) {
+		await this.exigirLiberada(jid)
 		const sock = this.requireSock()
 		const { name, recipe } = resolveRecipe(spec, recipeName)
 		const { message, additionalNodes } = buildInteractive(spec, recipe, !!isJidGroup(jid))
@@ -789,9 +875,28 @@ export class Session extends EventEmitter {
 		}, delay)
 	}
 
+	/** Completa o número (quando só veio o LID) e avisa o app. Nunca vai à fila em disco. */
+	private async avisarNova(nova: NonNullable<ReturnType<typeof conversaNova>>) {
+		if (!nova.alt) {
+			const outro = (await this.chatJidCandidates(nova.jid)).find(j => j !== nova.jid)
+			if (outro) {
+				nova = { ...nova, alt: outro }
+			}
+
+			// Já estava liberada e só agora se soube deste endereço: esta mensagem foi
+			// descartada, o app busca pelo histórico.
+			if (this.aprender(nova.jid, outro)) {
+				this.forward('crivo.lacuna', nova)
+				return
+			}
+		}
+
+		this.forward('crivo.nova', nova)
+	}
+
 	private forward(event: WebhookEvent, data: unknown) {
 		const { webhookUrl, webhookEvents } = this.meta
-		if (!webhookUrl || !webhookEvents.includes(event)) {
+		if (!webhookUrl || (!event.startsWith('crivo.') && !webhookEvents.includes(event))) {
 			return
 		}
 
@@ -868,6 +973,11 @@ export class Session extends EventEmitter {
 		origin: HistoryOrigin = 'card'
 	): Promise<{ requestId: string; jid: string; anchor: HistoryAnchor }> {
 		const sock = this.requireSock()
+		await this.exigirLiberada(target)
+		if (anchor?.remoteJid) {
+			await this.exigirLiberada(anchor.remoteJid)
+		}
+
 		const n = Math.min(Math.max(Math.floor(count) || MAX_ON_DEMAND, 1), MAX_ON_DEMAND)
 
 		let chosen: HistoryAnchor | undefined = anchor
@@ -1036,6 +1146,7 @@ export class Session extends EventEmitter {
 
 	/** Ask the phone for the WHOLE history, without re-pairing (see block comment). */
 	async requestFullHistory(days?: number): Promise<FullSyncStatus> {
+		this.recusarComCrivo()
 		const sock = this.requireSock()
 		const limit = days && days > 0 ? Math.floor(days) : undefined
 		const requestId = randomUUID()
@@ -1073,6 +1184,7 @@ export class Session extends EventEmitter {
 		maxPagesPerChat?: number
 		intervalMs?: number
 	}): Promise<BackfillStatus> {
+		this.recusarComCrivo()
 		this.requireSock()
 		if (this.backfill.running) {
 			throw new Boom('A history backfill is already running for this session', { statusCode: 409 })
@@ -1279,6 +1391,11 @@ export class Session extends EventEmitter {
 
 	private async runReadHistory(target: string, opts: ReadHistoryOptions): Promise<ReadHistoryResult> {
 		this.requireSock()
+		await this.exigirLiberada(target)
+		if (opts.anchor?.remoteJid) {
+			await this.exigirLiberada(opts.anchor.remoteJid)
+		}
+
 		const started = Date.now()
 		const count = Math.min(Math.max(Math.floor(opts.count ?? MAX_ON_DEMAND) || MAX_ON_DEMAND, 1), MAX_ON_DEMAND)
 		const maxPages = opts.full ? Math.min(Math.max(Math.floor(opts.maxPages ?? 20) || 20, 1), 200) : 1
@@ -1472,6 +1589,7 @@ export class Session extends EventEmitter {
 		content: AnyMessageContent,
 		options?: MiscMessageGenerationOptions
 	) {
+		await this.exigirLiberada(jid)
 		return this.requireSock().sendMessage(jid, content, options)
 	}
 
@@ -1480,29 +1598,41 @@ export class Session extends EventEmitter {
 	}
 
 	async presenceSubscribe(jid: string) {
+		await this.exigirLiberada(jid)
 		return this.requireSock().presenceSubscribe(jid)
 	}
 
 	async sendPresenceUpdate(type: 'available' | 'unavailable' | 'composing' | 'recording' | 'paused', jid?: string) {
+		if (jid) {
+			await this.exigirLiberada(jid)
+		}
+
 		return this.requireSock().sendPresenceUpdate(type, jid)
 	}
 
 	async readMessages(keys: WAMessageKey[]) {
+		for (const k of keys) {
+			await this.exigirLiberada(k.remoteJid ?? '')
+		}
+
 		return this.requireSock().readMessages(keys)
 	}
 
 	/** Groups this session participates in (metadata incl. participants), keyed by jid. */
 	async listGroups() {
+		this.recusarComCrivo()
 		return this.requireSock().groupFetchAllParticipating()
 	}
 
 	/** One group's metadata (subject + participants with phoneNumber/lid when known). */
 	async groupMetadata(jid: string) {
+		this.recusarComCrivo()
 		return this.requireSock().groupMetadata(jid)
 	}
 
 	/** Leave a group (the session stops receiving and sending there). */
 	async leaveGroup(jid: string) {
+		this.recusarComCrivo()
 		return this.requireSock().groupLeave(jid)
 	}
 

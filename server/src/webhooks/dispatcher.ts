@@ -70,12 +70,12 @@ export const dispatchWebhook = async (url: string, payload: WebhookPayload): Pro
 			}
 
 			logger.warn(
-				{ url, status: res.status, event: payload.event, session: payload.sessionId, attempt },
+				{ url: url.split('?')[0], status: res.status, event: payload.event, session: payload.sessionId, attempt },
 				'webhook delivery returned non-2xx'
 			)
 		} catch (error) {
 			logger.warn(
-				{ url, event: payload.event, session: payload.sessionId, attempt, err: (error as Error).message },
+				{ url: url.split('?')[0], event: payload.event, session: payload.sessionId, attempt, err: (error as Error).message },
 				'webhook delivery failed'
 			)
 		} finally {
@@ -88,7 +88,7 @@ export const dispatchWebhook = async (url: string, payload: WebhookPayload): Pro
 	}
 
 	logger.error(
-		{ url, event: payload.event, session: payload.sessionId },
+		{ url: url.split('?')[0], event: payload.event, session: payload.sessionId },
 		'webhook delivery exhausted all retries'
 	)
 	if (EVENTOS_DURAVEIS.has(payload.event)) {
