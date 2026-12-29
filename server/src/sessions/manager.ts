@@ -1,10 +1,13 @@
 import { EventEmitter } from 'node:events'
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Boom } from '@hapi/boom'
 import { config } from '../config.js'
 import { logger } from '../logger.js'
 import { ALL_WEBHOOK_EVENTS, type CreateSessionInput, type SessionMeta, type WebhookEvent } from '../types.js'
+import { purgeHistory } from '../history.js'
+import { purgeChaves } from './chaves.js'
+import { apelidosVivos, liberada, normalizarLiberados } from './crivo.js'
 import { Session, type SessionPaths } from './session.js'
 
 const META_FILE = 'meta.json'
@@ -28,6 +31,7 @@ const WATCHDOG_INTERVAL_MS = 60 * 1000
 
 export class SessionManager extends EventEmitter {
 	private readonly sessions = new Map<string, Session>()
+	private readonly gravando = new Map<string, Promise<void>>()
 	private watchdogTimer?: NodeJS.Timeout
 
 	async init(): Promise<void> {
@@ -78,6 +82,12 @@ export class SessionManager extends EventEmitter {
 				meta.localId = meta.id
 			}
 
+			// Marcação do crivo estragada: segue ligado, sem ninguém liberado.
+			if ('crivo' in meta && meta.crivo !== undefined) {
+				const liberados = normalizarLiberados(meta.crivo?.liberados)
+				meta.crivo = { liberados, apelidos: apelidosVivos(meta.crivo?.apelidos, liberados) }
+			}
+
 			return meta
 		} catch {
 			return undefined
@@ -87,7 +97,8 @@ export class SessionManager extends EventEmitter {
 	private async writeMeta(meta: SessionMeta): Promise<void> {
 		const { root, metaFile } = pathsFor(meta.id)
 		await mkdir(root, { recursive: true })
-		await writeFile(metaFile, JSON.stringify(meta, null, 2))
+		await writeFile(`${metaFile}.tmp`, JSON.stringify(meta, null, 2))
+		await rename(`${metaFile}.tmp`, metaFile)
 	}
 
 	private instantiate(meta: SessionMeta): Session {
@@ -101,7 +112,13 @@ export class SessionManager extends EventEmitter {
 	}
 
 	private async persist(session: Session): Promise<void> {
-		await this.writeMeta(session.getMeta())
+		// Uma gravação por vez e sempre com o estado atual: duas ao mesmo tempo podiam deixar no
+		// disco a versão antiga (sem o crivo, por exemplo).
+		const vez = (this.gravando.get(session.id) ?? Promise.resolve())
+			.catch(() => undefined)
+			.then(() => this.writeMeta(session.getMeta()))
+		this.gravando.set(session.id, vez)
+		await vez
 	}
 
 	list(): Session[] {
@@ -163,6 +180,7 @@ export class SessionManager extends EventEmitter {
 			name: input.name?.trim() || localId,
 			webhookUrl: input.webhookUrl?.trim() || undefined,
 			webhookEvents: this.normalizeEvents(input.webhookEvents),
+			...(input.crivo ? { crivo: { liberados: [] } } : {}),
 			createdAt: now,
 			updatedAt: now
 		}
@@ -185,6 +203,31 @@ export class SessionManager extends EventEmitter {
 
 		session.updateMeta(next)
 		await this.persist(session)
+		return session
+	}
+
+	/**
+	 * Liga/desliga o crivo e troca a lista de conversas liberadas (sempre a lista inteira).
+	 * Ao ligar, apaga o registro local que a sessão já tinha; ao tirar alguém da lista, apaga
+	 * o registro daquela conversa.
+	 */
+	async setCrivo(id: string, ativo: boolean, liberados: unknown): Promise<Session> {
+		const session = this.get(id)
+		const antes = session.getMeta().crivo
+		const lista = normalizarLiberados(liberados)
+		session.setCrivo(ativo ? { liberados: lista, apelidos: apelidosVivos(antes?.apelidos, lista) } : undefined)
+		await session.completarApelidos()
+		const depois = session.getMeta().crivo
+		await this.persist(session)
+		if (depois) {
+			await purgeHistory(id, chat => !liberada(depois, chat))
+			await purgeChaves(pathsFor(id).authDir, depois)
+		}
+
+		if (!antes !== !depois && !['idle', 'logged_out'].includes(session.getInfo().status)) {
+			await this.restart(id) // o registro da biblioteca muda junto com o crivo
+		}
+
 		return session
 	}
 

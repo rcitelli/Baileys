@@ -55,6 +55,7 @@ Códigos: \`400\` inválido · \`401\` não autenticado · \`403\` proibido (ex.
 | POST | \`/api/sessions\` | Cria uma sessão. Body: \`{ id?, name?, webhookUrl?, webhookEvents? }\`. \`id\` é o identificador **local** da empresa (único dentro dela). O operador pode passar \`ownerAppId\` para atribuir a sessão a uma empresa. |
 | GET | \`/api/sessions/:id\` | Detalhes/status. |
 | PATCH | \`/api/sessions/:id\` | Atualiza \`name\`, \`webhookUrl\`, \`webhookEvents\`. |
+| PUT | \`/api/sessions/:id/crivo\` | Crivo do dono. Body \`{ ativo, liberados: [número ou jid] }\` (a lista **inteira**). Ligado, só as conversas liberadas são abertas; das outras sai apenas o evento \`crivo.nova\` (\`jid\`, \`alt\`, \`nome\`, \`em\`, \`ancora\`), sem texto. \`crivo.lacuna\` avisa que uma mensagem de alguém já liberado foi descartada (busque pelo histórico). Na criação, \`crivo: true\` já nasce ligado. |
 | DELETE | \`/api/sessions/:id\` | Desloga e apaga as credenciais do disco. |
 | POST | \`/api/sessions/:id/restart\` | Reinicia o socket (mantém credenciais; se a sessão está \`logged_out\`, apaga as credenciais mortas e gera QR novo). |
 | POST | \`/api/sessions/:id/logout\` | Desloga do aparelho e apaga as credenciais (o próximo restart gera QR). |

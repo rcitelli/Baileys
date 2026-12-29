@@ -1,4 +1,4 @@
-import { appendFile, mkdir, readdir, readFile, unlink } from 'node:fs/promises'
+import { appendFile, mkdir, readdir, readFile, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { config } from './config.js'
 import { logger } from './logger.js'
@@ -68,6 +68,32 @@ export const appendHistoryBatch = async (sessionId: string, entries: HistoryEntr
 		}
 	} catch (error) {
 		logger.warn({ session: sessionId, err: (error as Error).message }, 'history batch append failed')
+	}
+}
+
+/** Apaga os registros das conversas que `fora` aponta (linha com crivo). */
+export const purgeHistory = async (sessionId: string, fora: (chat: string) => boolean): Promise<void> => {
+	const dir = historyDir(sessionId)
+	const nomes = await readdir(dir).catch(() => [] as string[])
+	for (const nome of nomes.filter(n => n.endsWith('.jsonl'))) {
+		const caminho = join(dir, nome)
+		const linhas = (await readFile(caminho, 'utf-8')).split('\n').filter(Boolean)
+		const ficam = linhas.filter(l => {
+			try {
+				return !fora((JSON.parse(l) as HistoryEntry).chat)
+			} catch {
+				return false
+			}
+		})
+		if (ficam.length === linhas.length) {
+			continue
+		}
+
+		if (ficam.length) {
+			await writeFile(caminho, ficam.join('\n') + '\n')
+		} else {
+			await unlink(caminho)
+		}
 	}
 }
 
