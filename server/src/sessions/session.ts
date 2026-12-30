@@ -49,7 +49,7 @@ import type { AndamentoComparacao, SessionInfo, SessionMeta, SessionStatus, Webh
 import { dispatchWebhook } from '../webhooks/dispatcher.js'
 import { aprenderApelido, conversaNova, deveIgnorar, enderecos, filtrarChaves, filtrarEventos, liberada } from './crivo.js'
 import { registroMudo } from './diagnostico.js'
-import { type Conversa, conversasDoPacote, nomes, type Pacote, PACOTES_INICIAIS, PUSH_NAME } from './sugestoes.js'
+import { type Conversa, conversasDoPacote, guardaUltima, nomes, type Pacote, PACOTES_INICIAIS, PUSH_NAME } from './sugestoes.js'
 import { summarizeMessage } from './serialize.js'
 
 interface ContactLite {
@@ -398,12 +398,35 @@ export class Session extends EventEmitter {
 				a.progresso = Math.max(a.progresso ?? 0, Math.min(100, Number(aviso.progress) || 0)) || undefined
 				this.comparacao = this.comparacao.then(async () => {
 					const ok = await this.compararPacote(aviso)
+					await this.confirmarPacote(m.key)
 					if (this.andamento === a) {
 						a[ok ? 'abertos' : 'falhas']++
 						a.ultimo = new Date().toISOString()
 					}
 				})
 			}
+		}
+	}
+
+	/**
+	 * O celular só dá a sincronização por terminada com a confirmação de cada pacote no NÚMERO da
+	 * conta. A biblioteca responde ao endereço de origem, que pode ser o LID: aí vai outra.
+	 */
+	private async confirmarPacote(key: WAMessage['key']): Promise<void> {
+		const eu = this.sock?.authState.creds.me?.id
+		const pelaBiblioteca = !!key.remoteJid?.endsWith('@s.whatsapp.net')
+		if (!eu || !key.id) {
+			return
+		}
+
+		try {
+			if (!pelaBiblioteca) {
+				await this.sock!.sendReceipt(jidNormalizedUser(eu), undefined, [key.id], 'hist_sync')
+			}
+
+			logger.info({ session: this.id, pelaBiblioteca }, 'crivo: pacote confirmado ao celular')
+		} catch {
+			logger.warn({ session: this.id }, 'crivo: a confirmação do pacote não saiu')
 		}
 	}
 
@@ -445,7 +468,8 @@ export class Session extends EventEmitter {
 			nomes((pacote.contacts ?? []).map(c => ({ id: c.id, nome: c.notify }))).forEach((n, j) => this.perfis.set(j, n))
 		}
 
-		for (const c of conversasDoPacote(pacote, this.eu())) {
+		const comUltima = guardaUltima(this.sock?.authState.creds.platform)
+		for (const c of conversasDoPacote(pacote, this.eu(), comUltima)) {
 			const antes = this.conversas.get(c.jid)
 			// Os pacotes repetem a conversa com mensagens mais velhas: vale a mais nova.
 			this.conversas.set(c.jid, antes && antes.em >= c.em ? { ...c, ...antes, alt: antes.alt ?? c.alt } : { ...antes, ...c })
@@ -490,11 +514,13 @@ export class Session extends EventEmitter {
 	}
 
 	private async enviarConversas(): Promise<void> {
+		const marca = (c: Conversa) => `${c.em}|${c.nome ?? ''}|${c.ancora?.id ?? ''}`
 		const novas = [...this.conversas.values()].map(({ salvo, ...c }) => {
 			const de = (mapa: Map<string, string>) => mapa.get(c.jid) ?? (c.alt ? mapa.get(c.alt) : undefined)
 			const nome = de(this.agenda) ?? (salvo ? c.nome : undefined) ?? de(this.perfis) ?? c.nome
-			return { ...c, ...(nome ? { nome } : {}) }
-		}).filter(c => this.enviadas.get(c.jid) !== `${c.em}|${c.nome ?? ''}`)
+			const ultima = c.ultima && summarizeMessage(c.ultima as WAMessage)
+			return { ...c, ...(nome ? { nome } : {}), ...(ultima ? { ultima } : {}) }
+		}).filter(c => this.enviadas.get(c.jid) !== marca(c))
 		const { webhookUrl } = this.meta
 		for (let i = 0; webhookUrl && i < novas.length; i += 50) {
 			const conversas = novas.slice(i, i + 50)
@@ -505,7 +531,11 @@ export class Session extends EventEmitter {
 				data: { conversas }
 			})
 			if (ok) {
-				conversas.forEach(c => this.enviadas.set(c.jid, `${c.em}|${c.nome ?? ''}`))
+				for (const c of conversas) {
+					this.enviadas.set(c.jid, marca(c))
+					// Entregue: a mensagem sai da memória (e um pacote mais velho não a repõe).
+					this.conversas.set(c.jid, { ...this.conversas.get(c.jid)!, ultima: undefined })
+				}
 			}
 		}
 
@@ -631,7 +661,9 @@ export class Session extends EventEmitter {
 			const sock = makeWASocket({
 				version,
 				logger: log,
-				browser: Browsers.ubuntu('Chrome'),
+				// O celular decide na hora do QR quanto histórico manda: para o "Desktop" vai mais do
+				// que para um navegador. Só na linha com crivo, a que lê a lista inteira do celular.
+				browser: this.meta.crivo ? Browsers.macOS('Desktop') : Browsers.ubuntu('Chrome'),
 				markOnlineOnConnect: config.session.markOnlineOnConnect,
 				auth: {
 					creds: state.creds,

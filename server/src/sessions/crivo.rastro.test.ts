@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { after, test } from 'node:test'
 import { deflateSync } from 'node:zlib'
 import { proto } from '../wa.js'
+import { conversasDoPacote, guardaUltima } from './sugestoes.js'
 
 // A sessão de verdade, com um socket de mentira: o que uma conversa não liberada deixa no
 // disco e no webhook. O disco tem de ficar limpo; no webhook, só o envelope.
@@ -142,9 +143,11 @@ test('ao parear, a lista de conversas do celular sai com nome e sem texto', asyn
 		},
 		signalRepository: { lidMapping: { getLIDForPN: async () => null, getPNForLID: async () => null } },
 		resyncAppState: async (...a: unknown[]) => void pedidos.push(a),
+		sendReceipt: async (...a: unknown[]) => void confirmados.push(a),
 		end: () => undefined
 	}
 	const pedidos: unknown[] = []
+	const confirmados: unknown[] = []
 	Object.assign(s as object, { sock, status: 'open' })
 	;(s as unknown as { bindEvents(x: unknown): void }).bindEvents(sock)
 
@@ -199,6 +202,14 @@ test('ao parear, a lista de conversas do celular sai com nome e sem texto', asyn
 	await espera()
 	assert.equal(recebidos.length, 2)
 
+	// Pacote avisado pelo LID da conta: a confirmação vai ao número dela (a do número a biblioteca já manda).
+	assert.deepEqual(confirmados, [])
+	const peloLid = pacote([], 3)
+	Object.assign(peloLid['messages.upsert'].messages[0]!.key, { remoteJid: '999@lid', id: 'H9' })
+	await sock.processar(peloLid)
+	await espera()
+	assert.deepEqual(confirmados, [['5511900000000@s.whatsapp.net', undefined, ['H9'], 'hist_sync']])
+
 	const rastro = (await lerTudo(join(config.dataDir, s.id))) + saida.join('')
 	for (const x of ['TextoSecreto', 'GrupoSecreto', 'SoAviso', 'Ana Salva', 'Bia Salva', 'SoNaAgenda', 'NomePerfil', '5511911111111', '5511922222222', '5511977777777', '111@lid']) {
 		assert.ok(!rastro.includes(x), x)
@@ -208,7 +219,7 @@ test('ao parear, a lista de conversas do celular sai com nome e sem texto', asyn
 	// O andamento, para a tela: só contagens.
 	const { inicio, ultimo, ...contagem } = s.getInfo().crivo!.comparacao!
 	assert.ok(inicio && ultimo)
-	assert.deepEqual(contagem, { pacotes: 3, abertos: 3, falhas: 0, progresso: undefined, sugeridas: 2 })
+	assert.deepEqual(contagem, { pacotes: 4, abertos: 4, falhas: 0, progresso: undefined, sugeridas: 2 })
 
 	// Um "pacote" vindo de outra pessoa é ignorado.
 	const falso = pacote([{ id: '5511966666666@s.whatsapp.net', messages: [m('5511966666666@s.whatsapp.net', 'F', 9)] }])
@@ -248,4 +259,31 @@ test('a última mensagem da conversa liberada volta junto do histórico, sem pas
 	await espera()
 	assert.equal(recebidos.length, 0)
 	await assert.rejects(s.readChatHistory('5511933333333@s.whatsapp.net', { anchor, includeAnchor: true }), /não liberada/)
+})
+
+test('no WhatsApp comum a lista traz a última mensagem; no Business, não', () => {
+	const m = (id: string, t: number) => ({ key: { remoteJid: ANA, id, fromMe: false }, messageTimestamp: t, message: { conversation: id } })
+	const pacote = { chats: [{ id: ANA }], messages: [m('velha', 100), m('nova', 200)] }
+	assert.deepEqual(['smba', 'smbi', 'android', 'iphone', undefined].map(guardaUltima), [false, false, true, true, false])
+	assert.equal((conversasDoPacote(pacote, [], true)[0]!.ultima as { key: { id: string } }).key.id, 'nova')
+	assert.ok(!('ultima' in conversasDoPacote(pacote, [])[0]!))
+})
+
+test('no WhatsApp comum a última mensagem vai uma vez ao app e sai da memória', async () => {
+	recebidos.length = 0
+	const url = `http://127.0.0.1:${(servidor.address() as AddressInfo).port}/w`
+	const s = await new SessionManager().create({ id: 'dono4', webhookUrl: url, crivo: true })
+	const x = s as unknown as { sock: unknown; agenda: Map<string, string>; conversas: Map<string, { ultima?: object }>; juntar(p: object): void; enviarConversas(): Promise<void> }
+	x.sock = { authState: { creds: { platform: 'android', me: { id: '5511900000000:7@s.whatsapp.net' } } }, end: () => undefined }
+	const m = (id: string, t: number) => ({ key: { remoteJid: ANA, id, fromMe: false }, messageTimestamp: t, message: { conversation: `texto ${id}` } })
+	x.juntar({ chats: [{ id: ANA }], messages: [m('nova', 200)] })
+	await x.enviarConversas()
+	// Pacote mais velho e nome que chega depois: a mensagem não volta à memória nem é reenviada.
+	x.juntar({ chats: [{ id: ANA }], messages: [m('velha', 100)] })
+	x.agenda.set(ANA, 'Ana Salva')
+	await x.enviarConversas()
+	const itens = recebidos.map(r => (r.data as { conversas: Array<{ nome?: string; ancora: { id: string }; ultima?: { text?: string; message?: object } }> }).conversas[0]!)
+	assert.deepEqual(itens.map(i => [i.nome, i.ancora.id, i.ultima?.message]), [[undefined, 'nova', { conversation: 'texto nova' }], ['Ana Salva', 'nova', undefined]])
+	assert.equal(x.conversas.get(ANA)!.ultima, undefined)
+	assert.ok(!(await lerTudo(join(config.dataDir, s.id))).includes('texto'))
 })
