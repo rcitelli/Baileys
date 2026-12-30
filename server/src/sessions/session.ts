@@ -49,7 +49,7 @@ import type { AndamentoComparacao, SessionInfo, SessionMeta, SessionStatus, Webh
 import { dispatchWebhook } from '../webhooks/dispatcher.js'
 import { aprenderApelido, conversaNova, deveIgnorar, enderecos, filtrarChaves, filtrarEventos, liberada } from './crivo.js'
 import { registroMudo } from './diagnostico.js'
-import { normalizarConhecidos, type Pacote, PACOTES_INICIAIS, sugerir, type Sugestao } from './sugestoes.js'
+import { type Conversa, conversasDoPacote, nomes, type Pacote, PACOTES_INICIAIS, PUSH_NAME } from './sugestoes.js'
 import { summarizeMessage } from './serialize.js'
 
 interface ContactLite {
@@ -122,8 +122,12 @@ export interface HistoryAnchor {
 
 /** WhatsApp caps each on-demand history request at 50 messages. */
 const MAX_ON_DEMAND = 50
-/** Quanto tempo a lista de quem a empresa conhece fica na memória (os pacotes chegam em minutos). */
-const VALIDADE_CONHECIDOS_MS = 24 * 60 * 60 * 1000
+/** Quanto tempo a lista do celular e a agenda ficam na memória (os pacotes chegam em minutos). */
+const VALIDADE_LISTA_MS = 6 * 60 * 60 * 1000
+/** A coleção do WhatsApp em que ficam os nomes salvos na agenda. */
+const AGENDA = 'critical_unblock_low'
+/** Espera do celular pela mensagem de referência do histórico (ver `pedirAncora`). */
+const ESPERA_ANCORA_MS = 12_000
 /** syncType of an on-demand (single chat) history reply */
 const SYNC_ON_DEMAND = 6
 
@@ -138,6 +142,8 @@ export interface ReadHistoryOptions {
 	maxPages?: number
 	/** stop once messages are older than this many days (0/undefined = no limit) */
 	days?: number
+	/** also return the anchor message itself (the phone only sends what is OLDER than it) */
+	includeAnchor?: boolean
 }
 
 export interface ReadHistoryResult {
@@ -309,11 +315,15 @@ export class Session extends EventEmitter {
 	}
 	private backfillStop = false
 
-	/** Com crivo: quem a empresa já conhece, para sugerir ao parear. Só na memória. */
-	private conhecidos: Set<string> = new Set()
-	private esquecerConhecidos?: NodeJS.Timeout
-	/** Conversa já sugerida → data da última mensagem enviada ao app (os pacotes repetem). */
-	private readonly sugeridas = new Map<string, number>()
+	/** Com crivo: a lista de conversas do celular e os nomes, até irem ao app. Só na memória. */
+	private readonly conversas = new Map<string, Conversa>()
+	private readonly enviadas = new Map<string, string>()
+	private readonly agenda = new Map<string, string>()
+	private readonly perfis = new Map<string, string>()
+	private esquecerLista?: NodeJS.Timeout
+	private enviarDepois?: NodeJS.Timeout
+	private agendaPedida = false
+	private readonly ancoras = new Map<string, (m: RawMessage) => void>()
 	private comparacao: Promise<void> = Promise.resolve()
 	private andamento?: Omit<AndamentoComparacao, 'sugeridas'>
 
@@ -348,21 +358,21 @@ export class Session extends EventEmitter {
 
 			this.interactiveLog.splice(0)
 		} else {
-			this.setConhecidos([])
+			this.esquecer()
 		}
 
 		this.emit('update')
 	}
 
-	setConhecidos(lista: unknown): void {
-		clearTimeout(this.esquecerConhecidos)
-		this.conhecidos = normalizarConhecidos(lista)
-		this.sugeridas.clear()
-		this.andamento = undefined
-		if (this.conhecidos.size) {
-			this.esquecerConhecidos = setTimeout(() => this.setConhecidos([]), VALIDADE_CONHECIDOS_MS)
-			this.esquecerConhecidos.unref()
+	private esquecer(): void {
+		clearTimeout(this.esquecerLista)
+		clearTimeout(this.enviarDepois)
+		for (const mapa of [this.conversas, this.enviadas, this.agenda, this.perfis]) {
+			mapa.clear()
 		}
+
+		this.agendaPedida = false
+		this.andamento = undefined
 	}
 
 	/**
@@ -372,6 +382,7 @@ export class Session extends EventEmitter {
 	private compararPacotes(recebidos: Record<string, unknown>): void {
 		const upsert = recebidos['messages.upsert'] as { messages?: WAMessage[] } | undefined
 		for (const m of upsert?.messages ?? []) {
+			this.captureFullSyncResponse(m as RawMessage)
 			if (m.category === 'peer') {
 				const p = m.message?.protocolMessage
 				logger.info(
@@ -381,7 +392,7 @@ export class Session extends EventEmitter {
 			}
 
 			const aviso = m.key?.fromMe ? m.message?.protocolMessage?.historySyncNotification : undefined
-			if (aviso && this.conhecidos.size && PACOTES_INICIAIS.includes(Number(aviso.syncType))) {
+			if (aviso && PACOTES_INICIAIS.includes(Number(aviso.syncType))) {
 				const a = this.andamentoAtual()
 				a.pacotes++
 				a.progresso = Math.max(a.progresso ?? 0, Math.min(100, Number(aviso.progress) || 0)) || undefined
@@ -398,7 +409,13 @@ export class Session extends EventEmitter {
 
 	private andamentoAtual(): Omit<AndamentoComparacao, 'sugeridas'> {
 		const agora = new Date().toISOString()
-		this.andamento ??= { inicio: agora, pacotes: 0, abertos: 0, falhas: 0 }
+		if (!this.andamento) {
+			this.andamento = { inicio: agora, pacotes: 0, abertos: 0, falhas: 0 }
+			clearTimeout(this.esquecerLista)
+			this.esquecerLista = setTimeout(() => this.esquecer(), VALIDADE_LISTA_MS)
+			this.esquecerLista.unref()
+		}
+
 		this.andamento.ultimo = agora
 		return this.andamento
 	}
@@ -407,15 +424,15 @@ export class Session extends EventEmitter {
 		for (let tentativa = 1; tentativa <= 3; tentativa++) {
 			try {
 				const pacote = (await downloadAndProcessHistorySyncNotification(aviso, {})) as unknown as Pacote
-				const { crivo } = this.meta
-				if (crivo) {
-					await this.enviarSugestoes(sugerir(pacote, this.conhecidos, crivo, this.eu()))
+				if (this.meta.crivo) {
+					this.juntar(pacote)
+					await this.enviarConversas()
 				}
 
 				return true
 			} catch {
 				// Sem o texto do erro: ele poderia citar uma conversa.
-				logger.warn({ session: this.id, syncType: aviso.syncType, tentativa }, 'crivo: pacote inicial não comparado')
+				logger.warn({ session: this.id, syncType: aviso.syncType, tentativa }, 'crivo: pacote inicial não aberto')
 				await sleep(2_000 * tentativa)
 			}
 		}
@@ -423,8 +440,61 @@ export class Session extends EventEmitter {
 		return false
 	}
 
-	private async enviarSugestoes(todas: Sugestao[]): Promise<void> {
-		const novas = todas.filter(s => s.em > (this.sugeridas.get(s.jid) ?? -1))
+	private juntar(pacote: Pacote): void {
+		if (pacote.syncType === PUSH_NAME) {
+			nomes((pacote.contacts ?? []).map(c => ({ id: c.id, nome: c.notify }))).forEach((n, j) => this.perfis.set(j, n))
+		}
+
+		for (const c of conversasDoPacote(pacote, this.eu())) {
+			const antes = this.conversas.get(c.jid)
+			// Os pacotes repetem a conversa com mensagens mais velhas: vale a mais nova.
+			this.conversas.set(c.jid, antes && antes.em >= c.em ? { ...c, ...antes, alt: antes.alt ?? c.alt } : { ...antes, ...c })
+		}
+	}
+
+	/** Os nomes da agenda passam pelos eventos da biblioteca, em qualquer ordem com os pacotes. */
+	private colherAgenda(eventos: Record<string, unknown>): void {
+		const lista = [eventos['contacts.upsert'], eventos['contacts.update']].flatMap(x => (Array.isArray(x) ? x : [])) as Array<{
+			id?: string
+			lid?: string
+			phoneNumber?: string
+			name?: string
+		}>
+		if (!this.andamento || !lista.length) {
+			return
+		}
+
+		nomes(lista.map(c => ({ ...c, nome: c.name }))).forEach((n, j) => this.agenda.set(j, n))
+		clearTimeout(this.enviarDepois)
+		this.enviarDepois = setTimeout(() => {
+			this.comparacao = this.comparacao.then(() => this.enviarConversas())
+		}, 1_000)
+		this.enviarDepois.unref()
+	}
+
+	/** Pede a agenda inteira de novo (sem isso a biblioteca só traria o que mudou). */
+	private async pedirAgenda(sock: WASocket): Promise<void> {
+		if (this.agendaPedida || !this.andamento || !sock.authState.creds.myAppStateKeyId) {
+			return
+		}
+
+		this.agendaPedida = true
+		try {
+			await sock.authState.keys.set({ 'app-state-sync-version': { [AGENDA]: null } })
+			await sock.resyncAppState([AGENDA], true)
+			logger.info({ session: this.id, nomes: this.agenda.size }, 'crivo: agenda do celular recebida')
+		} catch {
+			this.agendaPedida = false
+			logger.warn({ session: this.id }, 'crivo: a agenda do celular não veio')
+		}
+	}
+
+	private async enviarConversas(): Promise<void> {
+		const novas = [...this.conversas.values()].map(({ salvo, ...c }) => {
+			const de = (mapa: Map<string, string>) => mapa.get(c.jid) ?? (c.alt ? mapa.get(c.alt) : undefined)
+			const nome = de(this.agenda) ?? (salvo ? c.nome : undefined) ?? de(this.perfis) ?? c.nome
+			return { ...c, ...(nome ? { nome } : {}) }
+		}).filter(c => this.enviadas.get(c.jid) !== `${c.em}|${c.nome ?? ''}`)
 		const { webhookUrl } = this.meta
 		for (let i = 0; webhookUrl && i < novas.length; i += 50) {
 			const conversas = novas.slice(i, i + 50)
@@ -435,11 +505,11 @@ export class Session extends EventEmitter {
 				data: { conversas }
 			})
 			if (ok) {
-				conversas.forEach(s => this.sugeridas.set(s.jid, s.em))
+				conversas.forEach(c => this.enviadas.set(c.jid, `${c.em}|${c.nome ?? ''}`))
 			}
 		}
 
-		logger.info({ session: this.id, sugeridas: novas.length }, 'crivo: pacote inicial comparado')
+		logger.info({ session: this.id, conversas: novas.length }, 'crivo: lista do celular enviada ao app')
 	}
 
 	/** O LID de cada número liberado (e vice-versa), pelo que a sessão já conhece. */
@@ -489,8 +559,7 @@ export class Session extends EventEmitter {
 						crivo: {
 							ativo: true as const,
 							liberados: crivo.liberados.length,
-							conhecidos: this.conhecidos.size,
-							...(this.andamento ? { comparacao: { ...this.andamento, sugeridas: this.sugeridas.size } } : {})
+							...(this.andamento ? { comparacao: { ...this.andamento, sugeridas: this.enviadas.size } } : {})
 						}
 					}
 				: {}),
@@ -625,8 +694,11 @@ export class Session extends EventEmitter {
 				return
 			}
 
+			this.entregarAncora(recebidos)
 			if (this.meta.crivo) {
 				this.compararPacotes(recebidos)
+				this.colherAgenda(recebidos)
+				void this.pedirAgenda(sock)
 			}
 
 			const events = (this.meta.crivo ? filtrarEventos(this.meta.crivo, recebidos) : recebidos) as typeof recebidos
@@ -918,7 +990,8 @@ export class Session extends EventEmitter {
 		}
 
 		// O QR acabou de ser lido: a tela de progresso já pode começar.
-		if (update.isNewLogin && this.meta.crivo && this.conhecidos.size) {
+		if (update.isNewLogin && this.meta.crivo) {
+			this.esquecer()
 			this.andamentoAtual()
 		}
 
@@ -946,7 +1019,7 @@ export class Session extends EventEmitter {
 
 			if (statusCode === DisconnectReason.loggedOut) {
 				this.sock = undefined
-				this.setConhecidos([])
+				this.esquecer()
 				await this.resetAuth()
 				this.setStatus('logged_out')
 				logger.warn({ session: this.id }, 'session logged out from phone; credentials cleared, next start shows a QR')
@@ -1281,8 +1354,14 @@ export class Session extends EventEmitter {
 
 	/** Ask the phone for the WHOLE history, without re-pairing (see block comment). */
 	async requestFullHistory(days?: number): Promise<FullSyncStatus> {
-		this.recusarComCrivo()
 		const sock = this.requireSock()
+		if (this.meta.crivo) {
+			// Os pacotes são abertos só na memória (ver `compararPacotes`): sai a lista, sem texto.
+			this.esquecer()
+			this.andamentoAtual()
+			void this.pedirAgenda(sock)
+		}
+
 		const limit = days && days > 0 ? Math.floor(days) : undefined
 		const requestId = randomUUID()
 		await sock.sendPeerDataOperationMessage({
@@ -1524,6 +1603,38 @@ export class Session extends EventEmitter {
 		return run
 	}
 
+	/** O celular só devolve o que é mais velho que a âncora: ela mesma é pedida pela chave. */
+	private async pedirAncora(a: HistoryAnchor): Promise<RawMessage | undefined> {
+		const chegou = new Promise<RawMessage | undefined>(resolve => {
+			this.ancoras.set(a.id, resolve)
+			setTimeout(() => resolve(undefined), ESPERA_ANCORA_MS)
+		})
+		try {
+			await this.requireSock().requestPlaceholderResend({ remoteJid: a.remoteJid, fromMe: a.fromMe, id: a.id })
+			const m = await chegou
+			logger.info({ session: this.id, veio: !!m }, 'mensagem de referência do histórico pedida')
+			return m
+		} catch {
+			return undefined
+		} finally {
+			this.ancoras.delete(a.id)
+		}
+	}
+
+	/** Tira dos eventos a mensagem pedida por `pedirAncora`: ela volta na leitura, não ao vivo. */
+	private entregarAncora(eventos: Record<string, unknown>): void {
+		const upsert = eventos['messages.upsert'] as { messages: RawMessage[] } | undefined
+		if (!this.ancoras.size || !upsert) {
+			return
+		}
+
+		const pedidas = upsert.messages.filter(m => m.key?.id && this.ancoras.has(m.key.id))
+		if (pedidas.length) {
+			upsert.messages = upsert.messages.filter(m => !pedidas.includes(m))
+			pedidas.forEach(m => this.ancoras.get(m.key!.id!)!(m))
+		}
+	}
+
 	private async runReadHistory(target: string, opts: ReadHistoryOptions): Promise<ReadHistoryResult> {
 		this.requireSock()
 		await this.exigirLiberada(target)
@@ -1621,6 +1732,13 @@ export class Session extends EventEmitter {
 
 			if (pages < maxPages) {
 				await sleep(config.backfill.intervalMs)
+			}
+		}
+
+		if (opts.includeAnchor) {
+			const m = await this.pedirAncora(first)
+			if (m) {
+				collected.push(m)
 			}
 		}
 
@@ -1814,7 +1932,7 @@ export class Session extends EventEmitter {
 		}
 
 		this.sock = undefined
-		this.setConhecidos([])
+		this.esquecer()
 		await this.resetAuth()
 		this.setStatus('logged_out')
 	}

@@ -226,8 +226,7 @@ export const createApiRouter = (manager: SessionManager): Router => {
 				webhookEvents: webhookEvents as WebhookEvent[] | undefined,
 				ownerAppId,
 				ownerSlug,
-				crivo: req.body?.crivo === true,
-				conhecidos: req.body?.conhecidos
+				crivo: req.body?.crivo === true
 			})
 			res.status(201).json(viewFor(req, session))
 		})
@@ -262,19 +261,6 @@ export const createApiRouter = (manager: SessionManager): Router => {
 			}
 
 			const session = await manager.setCrivo(getScoped(req, req.params.id!).id, ativo, (liberados ?? []).map(toJid))
-			res.json(viewFor(req, session))
-		})
-	)
-
-	router.put(
-		'/sessions/:id/crivo/conhecidos',
-		asyncHandler((req, res) => {
-			const session = getScoped(req, req.params.id!)
-			if (!Array.isArray(req.body?.conhecidos) || !session.getMeta().crivo) {
-				throw new Boom('Informe { conhecidos: string[] } numa linha com crivo', { statusCode: 400 })
-			}
-
-			session.setConhecidos(req.body.conhecidos)
 			res.json(viewFor(req, session))
 		})
 	)
@@ -598,7 +584,7 @@ export const createApiRouter = (manager: SessionManager): Router => {
 		'/sessions/:id/chats/:jid/history',
 		sensitiveLimiter,
 		asyncHandler(async (req, res) => {
-			const { count, anchor, full, maxPages, days } = req.body ?? {}
+			const { count, anchor, full, maxPages, days, includeAnchor } = req.body ?? {}
 			const bad = (field: string) => {
 				throw new Boom(`Invalid \`${field}\``, { statusCode: 400 })
 			}
@@ -640,7 +626,8 @@ export const createApiRouter = (manager: SessionManager): Router => {
 				anchor: parsed,
 				full: full === true || full === 'true',
 				maxPages: num(maxPages, 'maxPages', 1, 200),
-				days: num(days, 'days', 0, 36500)
+				days: num(days, 'days', 0, 36500),
+				includeAnchor: includeAnchor === true
 			})
 			res.json(result)
 		})
