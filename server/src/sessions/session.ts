@@ -45,7 +45,7 @@ import {
 } from '../interactive.js'
 import { logger } from '../logger.js'
 import { resolveWaVersion } from '../system.js'
-import type { SessionInfo, SessionMeta, SessionStatus, WebhookEvent } from '../types.js'
+import type { AndamentoComparacao, SessionInfo, SessionMeta, SessionStatus, WebhookEvent } from '../types.js'
 import { dispatchWebhook } from '../webhooks/dispatcher.js'
 import { aprenderApelido, conversaNova, deveIgnorar, enderecos, filtrarChaves, filtrarEventos, liberada } from './crivo.js'
 import { normalizarConhecidos, type Pacote, PACOTES_INICIAIS, sugerir, type Sugestao } from './sugestoes.js'
@@ -314,6 +314,7 @@ export class Session extends EventEmitter {
 	/** Conversa já sugerida → data da última mensagem enviada ao app (os pacotes repetem). */
 	private readonly sugeridas = new Map<string, number>()
 	private comparacao: Promise<void> = Promise.resolve()
+	private andamento?: Omit<AndamentoComparacao, 'sugeridas'>
 
 	constructor(meta: SessionMeta, paths: SessionPaths) {
 		super()
@@ -356,6 +357,7 @@ export class Session extends EventEmitter {
 		clearTimeout(this.esquecerConhecidos)
 		this.conhecidos = normalizarConhecidos(lista)
 		this.sugeridas.clear()
+		this.andamento = undefined
 		if (this.conhecidos.size) {
 			this.esquecerConhecidos = setTimeout(() => this.setConhecidos([]), VALIDADE_CONHECIDOS_MS)
 			this.esquecerConhecidos.unref()
@@ -371,12 +373,28 @@ export class Session extends EventEmitter {
 		for (const m of upsert?.messages ?? []) {
 			const aviso = m.key?.fromMe ? m.message?.protocolMessage?.historySyncNotification : undefined
 			if (aviso && this.conhecidos.size && PACOTES_INICIAIS.includes(Number(aviso.syncType))) {
-				this.comparacao = this.comparacao.then(() => this.compararPacote(aviso))
+				const a = this.andamentoAtual()
+				a.pacotes++
+				a.progresso = Math.max(a.progresso ?? 0, Math.min(100, Number(aviso.progress) || 0)) || undefined
+				this.comparacao = this.comparacao.then(async () => {
+					const ok = await this.compararPacote(aviso)
+					if (this.andamento === a) {
+						a[ok ? 'abertos' : 'falhas']++
+						a.ultimo = new Date().toISOString()
+					}
+				})
 			}
 		}
 	}
 
-	private async compararPacote(aviso: proto.Message.IHistorySyncNotification): Promise<void> {
+	private andamentoAtual(): Omit<AndamentoComparacao, 'sugeridas'> {
+		const agora = new Date().toISOString()
+		this.andamento ??= { inicio: agora, pacotes: 0, abertos: 0, falhas: 0 }
+		this.andamento.ultimo = agora
+		return this.andamento
+	}
+
+	private async compararPacote(aviso: proto.Message.IHistorySyncNotification): Promise<boolean> {
 		for (let tentativa = 1; tentativa <= 3; tentativa++) {
 			try {
 				const pacote = (await downloadAndProcessHistorySyncNotification(aviso, {})) as unknown as Pacote
@@ -385,13 +403,15 @@ export class Session extends EventEmitter {
 					await this.enviarSugestoes(sugerir(pacote, this.conhecidos, crivo, this.eu()))
 				}
 
-				return
+				return true
 			} catch {
 				// Sem o texto do erro: ele poderia citar uma conversa.
 				logger.warn({ session: this.id, syncType: aviso.syncType, tentativa }, 'crivo: pacote inicial não comparado')
 				await sleep(2_000 * tentativa)
 			}
 		}
+
+		return false
 	}
 
 	private async enviarSugestoes(todas: Sugestao[]): Promise<void> {
@@ -455,7 +475,16 @@ export class Session extends EventEmitter {
 		const { crivo, ...meta } = this.meta
 		return {
 			...meta,
-			...(crivo ? { crivo: { ativo: true as const, liberados: crivo.liberados.length, conhecidos: this.conhecidos.size } } : {}),
+			...(crivo
+				? {
+						crivo: {
+							ativo: true as const,
+							liberados: crivo.liberados.length,
+							conhecidos: this.conhecidos.size,
+							...(this.andamento ? { comparacao: { ...this.andamento, sugeridas: this.sugeridas.size } } : {})
+						}
+					}
+				: {}),
 			status: this.status,
 			jid: this.jid,
 			pushName: this.pushName,
@@ -867,6 +896,11 @@ export class Session extends EventEmitter {
 			// A QR on screen is not a failure: the next drop starts the back-off from scratch.
 			this.reconnectAttempts = 0
 			this.setStatus('qr')
+		}
+
+		// O QR acabou de ser lido: a tela de progresso já pode começar.
+		if (update.isNewLogin && this.meta.crivo && this.conhecidos.size) {
+			this.andamentoAtual()
 		}
 
 		if (connection === 'connecting') {

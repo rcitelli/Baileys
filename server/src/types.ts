@@ -72,10 +72,24 @@ export interface SessionMeta {
 	updatedAt: string
 }
 
+/** A comparação do pacote inicial, para a tela de progresso: só contagens. */
+export interface AndamentoComparacao {
+	/** O QR foi lido (ISO) */
+	inicio: string
+	/** Último pacote que chegou ou terminou de ser aberto (ISO) */
+	ultimo?: string
+	pacotes: number
+	abertos: number
+	falhas: number
+	/** 0 a 100, quando o celular informa */
+	progresso?: number
+	sugeridas: number
+}
+
 /** Runtime view of a session returned by the API */
 export interface SessionInfo extends Omit<SessionMeta, 'crivo'> {
 	/** Só a quantidade: a lista das conversas não sai pela API. */
-	crivo?: { ativo: true; liberados: number; conhecidos: number }
+	crivo?: { ativo: true; liberados: number; conhecidos: number; comparacao?: AndamentoComparacao }
 	/** Display name of the owning empresa (admin views only). */
 	ownerName?: string
 	status: SessionStatus
