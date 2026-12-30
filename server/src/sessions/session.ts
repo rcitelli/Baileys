@@ -48,6 +48,7 @@ import { resolveWaVersion } from '../system.js'
 import type { AndamentoComparacao, SessionInfo, SessionMeta, SessionStatus, WebhookEvent } from '../types.js'
 import { dispatchWebhook } from '../webhooks/dispatcher.js'
 import { aprenderApelido, conversaNova, deveIgnorar, enderecos, filtrarChaves, filtrarEventos, liberada } from './crivo.js'
+import { registroMudo } from './diagnostico.js'
 import { normalizarConhecidos, type Pacote, PACOTES_INICIAIS, sugerir, type Sugestao } from './sugestoes.js'
 import { summarizeMessage } from './serialize.js'
 
@@ -371,6 +372,14 @@ export class Session extends EventEmitter {
 	private compararPacotes(recebidos: Record<string, unknown>): void {
 		const upsert = recebidos['messages.upsert'] as { messages?: WAMessage[] } | undefined
 		for (const m of upsert?.messages ?? []) {
+			if (m.category === 'peer') {
+				const p = m.message?.protocolMessage
+				logger.info(
+					{ session: this.id, abriu: !!m.message, tipo: p?.type, pacote: p?.historySyncNotification?.syncType },
+					'crivo: aviso do próprio celular processado'
+				)
+			}
+
 			const aviso = m.key?.fromMe ? m.message?.protocolMessage?.historySyncNotification : undefined
 			if (aviso && this.conhecidos.size && PACOTES_INICIAIS.includes(Number(aviso.syncType))) {
 				const a = this.andamentoAtual()
@@ -543,8 +552,8 @@ export class Session extends EventEmitter {
 
 			this.setStatus('connecting')
 
-			// Com crivo, a biblioteca não registra nada: os erros dela citam números.
-			const log = logger.child({ session: this.id }, this.meta.crivo ? { level: 'silent' } : {})
+			// Com crivo, o registro da biblioteca sai limpo: os erros dela citam números.
+			const log = this.meta.crivo ? registroMudo(logger, this.id) : logger.child({ session: this.id })
 			const chaves: typeof state.keys = {
 				...state.keys,
 				set: dados =>
@@ -595,6 +604,10 @@ export class Session extends EventEmitter {
 		sock.ws.prependListener('CB:message', (node: { attrs: Record<string, string | undefined> }) => {
 			if (!this.meta.crivo) {
 				return
+			}
+
+			if (node.attrs.category === 'peer') {
+				logger.info({ session: this.id }, 'crivo: chegou aviso do próprio celular')
 			}
 
 			const { jid, alt } = enderecos(node.attrs, this.eu())
