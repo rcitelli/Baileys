@@ -417,7 +417,8 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
 		node: BinaryNode,
 		statusSessionMode?: ReturnType<NonNullable<SocketConfig['getStatusSessionMode']>>,
 		statusKind?: WAMessage['statusKind'],
-		retryReason?: RetryReason
+		retryReason?: RetryReason,
+		includeKeys = false
 	): Promise<boolean> => {
 		try {
 			if (!ws.isOpen) {
@@ -426,7 +427,7 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
 			}
 
 			const encNode = getBinaryNodeChild(node, 'enc')
-			const sent = await sendRetryReceipt(node, !encNode, statusSessionMode, statusKind, retryReason)
+			const sent = await sendRetryReceipt(node, includeKeys || !encNode, statusSessionMode, statusKind, retryReason)
 			if (retryRequestDelayMs) {
 				await delay(retryRequestDelayMs)
 			}
@@ -1373,7 +1374,8 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
 			}
 		}
 
-		if (retryCount === 1 && !isExcludedPlaceholderNode(node) && !isPlaceholderTooOld(fullMessage.messageTimestamp)) {
+		// a peer message is not part of any chat: the phone has no copy to resend by key
+		if (retryCount === 1 && node.attrs.category !== 'peer' && !isExcludedPlaceholderNode(node) && !isPlaceholderTooOld(fullMessage.messageTimestamp)) {
 			// Use new retry manager for phone requests if available
 			if (messageRetryManager) {
 				// Schedule phone request with delay (like whatsmeow)
@@ -2686,7 +2688,22 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
 				// Messages we send are cached in relayMessage.
 
 				// message failed to decrypt
-				if (msg.messageStubType === proto.WebMessageInfo.StubType.CIPHERTEXT && msg.category !== 'peer') {
+				if (
+					msg.category === 'peer' &&
+					encNode &&
+					msg.messageStubType === proto.WebMessageInfo.StubType.CIPHERTEXT &&
+					msg.messageStubParameters?.[0] !== MISSING_KEYS_ERROR_TEXT
+				) {
+					// Fork (see FORK.md): our own phone encrypted a history chunk or an app state key with a
+					// session we do not have. Answering `peer_msg` tells it the message was read, so it is lost and
+					// the phone ends up with "couldn't finish syncing". Ask for it again, with fresh keys at once:
+					// a retry without them would come back encrypted with the same unknown session.
+					const retrySent = await attemptRetryRequest(node, statusSessionMode, undefined, getRetryReason(), true)
+					acked = true
+					if (!retrySent && ws.isOpen) {
+						await sendMessageAck(node, NACK_REASONS.UnhandledError)
+					}
+				} else if (msg.messageStubType === proto.WebMessageInfo.StubType.CIPHERTEXT && msg.category !== 'peer') {
 					if (msg?.messageStubParameters?.[0] === MISSING_KEYS_ERROR_TEXT) {
 						acked = true
 						return sendMessageAck(node, NACK_REASONS.ParsingError)

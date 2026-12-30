@@ -48,6 +48,14 @@ tende a ser trivial.
 No momento, nenhuma: as duas que existiam (#2751, assinaturas, e a versão do WhatsApp Web) já
 estão no upstream desde a sincronização com a **v7.2.4** (19/12/2026).
 
+## Correções nossas na biblioteca
+
+Exceção à regra de não mexer no `src/`: confira a cada sincronização com o upstream.
+
+- **Aviso do próprio celular que não abre** (`messages-recv.ts`, `handleMessage`, 30/12/2026): o upstream responde
+  `peer_msg` ("recebido") mesmo sem abrir, o pacote se perde e o celular mostra "não foi possível terminar a
+  sincronização". Aqui se pede o reenvio, já com chaves novas. Teste: `peer-retry.test.ts`.
+
 ## Estrutura desde a v7.2.4 (monorepo)
 
 O upstream virou um monorepo **pnpm** (`packages/baileys`, `libsignal`, `proto`, `core`,
