@@ -143,9 +143,11 @@ test('ao parear, a lista de conversas do celular sai com nome e sem texto', asyn
 		},
 		signalRepository: { lidMapping: { getLIDForPN: async () => null, getPNForLID: async () => null } },
 		resyncAppState: async (...a: unknown[]) => void pedidos.push(a),
+		sendReceipt: async (...a: unknown[]) => void confirmados.push(a),
 		end: () => undefined
 	}
 	const pedidos: unknown[] = []
+	const confirmados: unknown[] = []
 	Object.assign(s as object, { sock, status: 'open' })
 	;(s as unknown as { bindEvents(x: unknown): void }).bindEvents(sock)
 
@@ -200,6 +202,14 @@ test('ao parear, a lista de conversas do celular sai com nome e sem texto', asyn
 	await espera()
 	assert.equal(recebidos.length, 2)
 
+	// Pacote avisado pelo LID da conta: a confirmação vai ao número dela (a do número a biblioteca já manda).
+	assert.deepEqual(confirmados, [])
+	const peloLid = pacote([], 3)
+	Object.assign(peloLid['messages.upsert'].messages[0]!.key, { remoteJid: '999@lid', id: 'H9' })
+	await sock.processar(peloLid)
+	await espera()
+	assert.deepEqual(confirmados, [['5511900000000@s.whatsapp.net', undefined, ['H9'], 'hist_sync']])
+
 	const rastro = (await lerTudo(join(config.dataDir, s.id))) + saida.join('')
 	for (const x of ['TextoSecreto', 'GrupoSecreto', 'SoAviso', 'Ana Salva', 'Bia Salva', 'SoNaAgenda', 'NomePerfil', '5511911111111', '5511922222222', '5511977777777', '111@lid']) {
 		assert.ok(!rastro.includes(x), x)
@@ -209,7 +219,7 @@ test('ao parear, a lista de conversas do celular sai com nome e sem texto', asyn
 	// O andamento, para a tela: só contagens.
 	const { inicio, ultimo, ...contagem } = s.getInfo().crivo!.comparacao!
 	assert.ok(inicio && ultimo)
-	assert.deepEqual(contagem, { pacotes: 3, abertos: 3, falhas: 0, progresso: undefined, sugeridas: 2 })
+	assert.deepEqual(contagem, { pacotes: 4, abertos: 4, falhas: 0, progresso: undefined, sugeridas: 2 })
 
 	// Um "pacote" vindo de outra pessoa é ignorado.
 	const falso = pacote([{ id: '5511966666666@s.whatsapp.net', messages: [m('5511966666666@s.whatsapp.net', 'F', 9)] }])

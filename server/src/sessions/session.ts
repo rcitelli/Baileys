@@ -398,12 +398,35 @@ export class Session extends EventEmitter {
 				a.progresso = Math.max(a.progresso ?? 0, Math.min(100, Number(aviso.progress) || 0)) || undefined
 				this.comparacao = this.comparacao.then(async () => {
 					const ok = await this.compararPacote(aviso)
+					await this.confirmarPacote(m.key)
 					if (this.andamento === a) {
 						a[ok ? 'abertos' : 'falhas']++
 						a.ultimo = new Date().toISOString()
 					}
 				})
 			}
+		}
+	}
+
+	/**
+	 * O celular só dá a sincronização por terminada com a confirmação de cada pacote no NÚMERO da
+	 * conta. A biblioteca responde ao endereço de origem, que pode ser o LID: aí vai outra.
+	 */
+	private async confirmarPacote(key: WAMessage['key']): Promise<void> {
+		const eu = this.sock?.authState.creds.me?.id
+		const pelaBiblioteca = !!key.remoteJid?.endsWith('@s.whatsapp.net')
+		if (!eu || !key.id) {
+			return
+		}
+
+		try {
+			if (!pelaBiblioteca) {
+				await this.sock!.sendReceipt(jidNormalizedUser(eu), undefined, [key.id], 'hist_sync')
+			}
+
+			logger.info({ session: this.id, pelaBiblioteca }, 'crivo: pacote confirmado ao celular')
+		} catch {
+			logger.warn({ session: this.id }, 'crivo: a confirmação do pacote não saiu')
 		}
 	}
 
@@ -638,7 +661,9 @@ export class Session extends EventEmitter {
 			const sock = makeWASocket({
 				version,
 				logger: log,
-				browser: Browsers.ubuntu('Chrome'),
+				// O celular decide na hora do QR quanto histórico manda: para o "Desktop" vai mais do
+				// que para um navegador. Só na linha com crivo, a que lê a lista inteira do celular.
+				browser: this.meta.crivo ? Browsers.macOS('Desktop') : Browsers.ubuntu('Chrome'),
 				markOnlineOnConnect: config.session.markOnlineOnConnect,
 				auth: {
 					creds: state.creds,
