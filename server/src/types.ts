@@ -89,7 +89,7 @@ export interface AndamentoComparacao {
 /** Runtime view of a session returned by the API */
 export interface SessionInfo extends Omit<SessionMeta, 'crivo'> {
 	/** Só a quantidade: a lista das conversas não sai pela API. */
-	crivo?: { ativo: true; liberados: number; conhecidos: number; comparacao?: AndamentoComparacao }
+	crivo?: { ativo: true; liberados: number; comparacao?: AndamentoComparacao }
 	/** Display name of the owning empresa (admin views only). */
 	ownerName?: string
 	status: SessionStatus
@@ -120,6 +120,4 @@ export interface CreateSessionInput {
 	ownerSlug?: string
 	/** Nasce com o crivo ligado (antes do QR). */
 	crivo?: boolean
-	/** Com crivo: números (JIDs) que a empresa conhece, para sugerir ao parear. Só na memória. */
-	conhecidos?: unknown
 }
