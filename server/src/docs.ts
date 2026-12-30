@@ -56,7 +56,7 @@ Códigos: \`400\` inválido · \`401\` não autenticado · \`403\` proibido (ex.
 | GET | \`/api/sessions/:id\` | Detalhes/status. |
 | PATCH | \`/api/sessions/:id\` | Atualiza \`name\`, \`webhookUrl\`, \`webhookEvents\`. |
 | PUT | \`/api/sessions/:id/crivo\` | Crivo do dono. Body \`{ ativo, liberados: [número ou jid] }\` (a lista **inteira**). Ligado, só as conversas liberadas são abertas; das outras sai apenas o evento \`crivo.nova\` (\`jid\`, \`alt\`, \`nome\`, \`em\`, \`ancora\`), sem texto. \`crivo.lacuna\` avisa que uma mensagem de alguém já liberado foi descartada (busque pelo histórico). Na criação, \`crivo: true\` já nasce ligado. |
-| PUT | \`/api/sessions/:id/crivo/conhecidos\` | Body \`{ conhecidos: [jid] }\`: com quem a empresa já fala (só na memória, por 24 h; também aceito na criação). Ao parear, o pacote inicial do celular é comparado na memória e descartado; quem bate sai no evento \`crivo.sugeridas\` (\`conversas: [{ jid, alt, nome, em, ancora }]\`), sem texto. |
+| PUT | \`/api/sessions/:id/crivo/conhecidos\` | Body \`{ conhecidos: [jid] }\`: com quem a empresa já fala (só na memória, por 24 h; também aceito na criação). Ao parear, o pacote inicial do celular é comparado na memória e descartado; quem bate sai no evento \`crivo.sugeridas\` (\`conversas: [{ jid, alt, nome, em, ancora }]\`), sem texto. O andamento (só contagens) sai em \`crivo.comparacao\` da sessão. |
 | DELETE | \`/api/sessions/:id\` | Desloga e apaga as credenciais do disco. |
 | POST | \`/api/sessions/:id/restart\` | Reinicia o socket (mantém credenciais; se a sessão está \`logged_out\`, apaga as credenciais mortas e gera QR novo). |
 | POST | \`/api/sessions/:id/logout\` | Desloga do aparelho e apaga as credenciais (o próximo restart gera QR). |

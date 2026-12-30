@@ -156,6 +156,10 @@ test('sugestões ao parear: só quem a empresa conhece sai da memória', async (
 			} } }
 		}] }
 	})
+	await sock.processar({ 'connection.update': { isNewLogin: true } })
+	assert.equal(s.getInfo().crivo?.comparacao?.pacotes, 0)
+	await espera()
+	recebidos.length = 0
 	const conversas = [
 		// Conhecida, escreve pelo LID; nome salvo no celular; a mais nova é a âncora.
 		{ id: '111@lid', pnJid: ANA, name: 'Ana Salva', messages: [m('111@lid', 'A1', 200), m('111@lid', 'A2', 300)] },
@@ -179,6 +183,11 @@ test('sugestões ao parear: só quem a empresa conhece sai da memória', async (
 		assert.ok(!rastro.includes(x), x)
 	}
 	assert.equal(s.getContacts().length + s.getChats().length, 0)
+
+	// O andamento, para a tela: só contagens.
+	const { inicio, ultimo, ...contagem } = s.getInfo().crivo!.comparacao!
+	assert.ok(inicio && ultimo)
+	assert.deepEqual(contagem, { pacotes: 1, abertos: 1, falhas: 0, progresso: undefined, sugeridas: 2 })
 
 	// O pacote repetido não repete o aviso; sem a lista (crivo desligado e religado), nada sai.
 	await sock.processar(pacote(conversas))
