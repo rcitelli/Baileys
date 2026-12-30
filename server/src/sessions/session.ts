@@ -49,7 +49,7 @@ import type { AndamentoComparacao, SessionInfo, SessionMeta, SessionStatus, Webh
 import { dispatchWebhook } from '../webhooks/dispatcher.js'
 import { aprenderApelido, conversaNova, deveIgnorar, enderecos, filtrarChaves, filtrarEventos, liberada } from './crivo.js'
 import { registroMudo } from './diagnostico.js'
-import { type Conversa, conversasDoPacote, nomes, type Pacote, PACOTES_INICIAIS, PUSH_NAME } from './sugestoes.js'
+import { type Conversa, conversasDoPacote, guardaUltima, nomes, type Pacote, PACOTES_INICIAIS, PUSH_NAME } from './sugestoes.js'
 import { summarizeMessage } from './serialize.js'
 
 interface ContactLite {
@@ -445,7 +445,8 @@ export class Session extends EventEmitter {
 			nomes((pacote.contacts ?? []).map(c => ({ id: c.id, nome: c.notify }))).forEach((n, j) => this.perfis.set(j, n))
 		}
 
-		for (const c of conversasDoPacote(pacote, this.eu())) {
+		const comUltima = guardaUltima(this.sock?.authState.creds.platform)
+		for (const c of conversasDoPacote(pacote, this.eu(), comUltima)) {
 			const antes = this.conversas.get(c.jid)
 			// Os pacotes repetem a conversa com mensagens mais velhas: vale a mais nova.
 			this.conversas.set(c.jid, antes && antes.em >= c.em ? { ...c, ...antes, alt: antes.alt ?? c.alt } : { ...antes, ...c })
@@ -490,11 +491,13 @@ export class Session extends EventEmitter {
 	}
 
 	private async enviarConversas(): Promise<void> {
+		const marca = (c: Conversa) => `${c.em}|${c.nome ?? ''}|${c.ancora?.id ?? ''}`
 		const novas = [...this.conversas.values()].map(({ salvo, ...c }) => {
 			const de = (mapa: Map<string, string>) => mapa.get(c.jid) ?? (c.alt ? mapa.get(c.alt) : undefined)
 			const nome = de(this.agenda) ?? (salvo ? c.nome : undefined) ?? de(this.perfis) ?? c.nome
-			return { ...c, ...(nome ? { nome } : {}) }
-		}).filter(c => this.enviadas.get(c.jid) !== `${c.em}|${c.nome ?? ''}`)
+			const ultima = c.ultima && summarizeMessage(c.ultima as WAMessage)
+			return { ...c, ...(nome ? { nome } : {}), ...(ultima ? { ultima } : {}) }
+		}).filter(c => this.enviadas.get(c.jid) !== marca(c))
 		const { webhookUrl } = this.meta
 		for (let i = 0; webhookUrl && i < novas.length; i += 50) {
 			const conversas = novas.slice(i, i + 50)
@@ -505,7 +508,11 @@ export class Session extends EventEmitter {
 				data: { conversas }
 			})
 			if (ok) {
-				conversas.forEach(c => this.enviadas.set(c.jid, `${c.em}|${c.nome ?? ''}`))
+				for (const c of conversas) {
+					this.enviadas.set(c.jid, marca(c))
+					// Entregue: a mensagem sai da memória (e um pacote mais velho não a repõe).
+					this.conversas.set(c.jid, { ...this.conversas.get(c.jid)!, ultima: undefined })
+				}
 			}
 		}
 
