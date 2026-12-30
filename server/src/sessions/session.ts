@@ -585,6 +585,7 @@ export class Session extends EventEmitter {
 					isJidStatusBroadcast(jid) || (!!this.meta.crivo && deveIgnorar(this.meta.crivo, jid, this.eu()))
 			})
 
+			this.encerrar()
 			this.sock = sock
 			this.bindEvents(sock)
 		} catch (error) {
@@ -602,7 +603,7 @@ export class Session extends EventEmitter {
 		// Só o envelope (nome, número, hora): a mensagem em si é descartada sem abrir.
 		// `prepend`: o apelido precisa ser aprendido antes de a biblioteca decidir descartar.
 		sock.ws.prependListener('CB:message', (node: { attrs: Record<string, string | undefined> }) => {
-			if (!this.meta.crivo) {
+			if (!this.meta.crivo || this.sock !== sock) {
 				return
 			}
 
@@ -619,6 +620,11 @@ export class Session extends EventEmitter {
 		})
 
 		sock.ev.process(async recebidos => {
+			// Conexão trocada por outra: o fim dela (ou um QR atrasado) não diz nada da atual.
+			if (this.sock !== sock) {
+				return
+			}
+
 			if (this.meta.crivo) {
 				this.compararPacotes(recebidos)
 			}
@@ -1773,13 +1779,24 @@ export class Session extends EventEmitter {
 			this.reconnectTimer = undefined
 		}
 
-		try {
-			this.sock?.end(undefined)
-		} catch {
-			// ignore
+		// Um start() em andamento perde a vez, senão ele travaria o próximo.
+		this.startGeneration++
+		this.starting = false
+		this.encerrar()
+		if (!['idle', 'logged_out', 'close'].includes(this.status)) {
+			this.setStatus('close')
 		}
+	}
 
+	/** Fecha a conexão atual. Solta antes de fechar: os avisos dela deixam de valer na hora. */
+	private encerrar(): void {
+		const { sock } = this
 		this.sock = undefined
+		try {
+			sock?.end(undefined)
+		} catch {
+			// já estava fechada
+		}
 	}
 
 	/** Log out from the phone and clear the WhatsApp registration. */
