@@ -3,8 +3,8 @@ import { ehPessoa, normal } from './crivo.js'
 /**
  * A lista de conversas ao conectar, como no WhatsApp Web. O celular manda ao parear os pacotes
  * com as conversas: eles são abertos na memória e daqui sai cada conversa individual (nome,
- * número e data da última mensagem), sem texto, para o dono decidir (no WhatsApp comum,
- * vai junto a última mensagem: ver `guardaUltima`). Nada vai a disco ou log.
+ * número e data da última mensagem), para o dono decidir. Vai junto a última mensagem,
+ * que o app guarda cifrada. Nada vai a disco ou log.
  */
 export interface Conversa {
 	jid: string
@@ -16,7 +16,7 @@ export interface Conversa {
 	/** última mensagem, em segundos */
 	em: number
 	ancora?: { id: string; fromMe: boolean; timestamp: number; remoteJid: string }
-	/** A própria mensagem da âncora, só no WhatsApp comum (ver `guardaUltima`). */
+	/** A própria mensagem da âncora: o histórico só traz o que é mais velho, e pedida depois ela não vem. */
 	ultima?: object
 }
 
@@ -45,12 +45,6 @@ export interface Pacote {
 	syncType?: number | null
 	lidPnMappings?: Array<{ lid: string; pn: string }>
 }
-
-/**
- * No WhatsApp Business o celular devolve depois a última mensagem de uma conversa, pela chave.
- * O comum não devolve: a hora de trazê-la é a da sincronização. Sem saber qual é, não se traz.
- */
-export const guardaUltima = (platform?: string | null): boolean => !!platform && !['smba', 'smbi'].includes(platform)
 
 export const PUSH_NAME = 4
 /** INITIAL_BOOTSTRAP, FULL e RECENT trazem as conversas; PUSH_NAME, os nomes de perfil. */
@@ -85,7 +79,7 @@ export const nomes = (contatos: Array<{ id?: string | null; lid?: string | null;
 }
 
 /** Todas as conversas individuais do pacote. Grupos, status e a própria conta ficam de fora. */
-export const conversasDoPacote = (pacote: Pacote, eu: Array<string | null | undefined>, comUltima = false): Conversa[] => {
+export const conversasDoPacote = (pacote: Pacote, eu: Array<string | null | undefined>): Conversa[] => {
 	const outro = new Map<string, string>()
 	for (const { lid, pn } of pacote.lidPnMappings ?? []) {
 		outro.set(normal(lid), normal(pn))
@@ -133,9 +127,7 @@ export const conversasDoPacote = (pacote: Pacote, eu: Array<string | null | unde
 
 		if (timestamp && timestamp > (s.ancora?.timestamp ?? 0)) {
 			s.ancora = { id: m.key.id, fromMe: !!m.key.fromMe, timestamp, remoteJid: normal(m.key.remoteJid) }
-			if (comUltima) {
-				s.ultima = m
-			}
+			s.ultima = m
 		}
 	}
 

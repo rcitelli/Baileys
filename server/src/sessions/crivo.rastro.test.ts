@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { after, test } from 'node:test'
 import { deflateSync } from 'node:zlib'
 import { proto } from '../wa.js'
-import { conversasDoPacote, guardaUltima } from './sugestoes.js'
+import { conversasDoPacote } from './sugestoes.js'
 
 // A sessão de verdade, com um socket de mentira: o que uma conversa não liberada deixa no
 // disco e no webhook. O disco tem de ficar limpo; no webhook, só o envelope.
@@ -182,7 +182,14 @@ test('ao parear, a lista de conversas do celular sai com nome e sem texto', asyn
 
 	const ana = { jid: '111@lid', alt: ANA, nome: 'Ana Salva', em: 300, ancora: { id: 'A2', fromMe: false, timestamp: 300, remoteJid: '111@lid' } }
 	const bia = { jid: BIA, nome: 'NomePerfil', em: 150, ancora: { id: 'B1', fromMe: false, timestamp: 150, remoteJid: BIA } }
-	assert.deepEqual(recebidos.map(r => [r.event, r.data]), [['crivo.sugeridas', { conversas: [ana, bia] }]])
+	// A última mensagem vai junto, e o carimbo da leitura do QR.
+	const enviado = recebidos[0]!.data as { pareamento: string; conversas: Array<{ ultima?: { key: { id: string } } }> }
+	assert.equal(recebidos.length, 1)
+	assert.equal(recebidos[0]!.event, 'crivo.sugeridas')
+	const { pareamento } = enviado
+	assert.ok(Date.parse(pareamento) > 0)
+	assert.deepEqual(enviado.conversas.map(c => c.ultima?.key.id), ['A2', 'B1'])
+	assert.deepEqual(enviado.conversas.map(({ ultima, ...c }) => c), [ana, bia])
 
 	// A agenda é pedida uma vez, quando a chave chega; o nome salvo vence o do perfil.
 	assert.deepEqual(pedidos, [])
@@ -194,7 +201,7 @@ test('ao parear, a lista de conversas do celular sai com nome e sem texto', asyn
 	})
 	await espera(1500)
 	assert.deepEqual(pedidos, [{ 'app-state-sync-version': { critical_unblock_low: null } }, [['critical_unblock_low'], true]])
-	assert.deepEqual(recebidos.slice(1).map(r => r.data), [{ conversas: [{ ...bia, nome: 'Bia Salva' }] }])
+	assert.deepEqual(recebidos.slice(1).map(r => r.data), [{ conversas: [{ ...bia, nome: 'Bia Salva' }], pareamento }])
 
 	// Pacote com as mensagens mais velhas: nada muda. Nome de perfil não troca o salvo.
 	await sock.processar(pacote([{ id: BIA, messages: [m(BIA, 'B0', 50)] }], 2))
@@ -261,15 +268,13 @@ test('a última mensagem da conversa liberada volta junto do histórico, sem pas
 	await assert.rejects(s.readChatHistory('5511933333333@s.whatsapp.net', { anchor, includeAnchor: true }), /não liberada/)
 })
 
-test('no WhatsApp comum a lista traz a última mensagem; no Business, não', () => {
+test('em qualquer aparelho a lista traz a última mensagem da conversa', () => {
 	const m = (id: string, t: number) => ({ key: { remoteJid: ANA, id, fromMe: false }, messageTimestamp: t, message: { conversation: id } })
 	const pacote = { chats: [{ id: ANA }], messages: [m('velha', 100), m('nova', 200)] }
-	assert.deepEqual(['smba', 'smbi', 'android', 'iphone', undefined].map(guardaUltima), [false, false, true, true, false])
-	assert.equal((conversasDoPacote(pacote, [], true)[0]!.ultima as { key: { id: string } }).key.id, 'nova')
-	assert.ok(!('ultima' in conversasDoPacote(pacote, [])[0]!))
+	assert.equal((conversasDoPacote(pacote, [])[0]!.ultima as { key: { id: string } }).key.id, 'nova')
 })
 
-test('no WhatsApp comum a última mensagem vai uma vez ao app e sai da memória', async () => {
+test('a última mensagem vai uma vez ao app e sai da memória', async () => {
 	recebidos.length = 0
 	const url = `http://127.0.0.1:${(servidor.address() as AddressInfo).port}/w`
 	const s = await new SessionManager().create({ id: 'dono4', webhookUrl: url, crivo: true })
