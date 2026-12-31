@@ -49,7 +49,7 @@ import type { AndamentoComparacao, SessionInfo, SessionMeta, SessionStatus, Webh
 import { dispatchWebhook } from '../webhooks/dispatcher.js'
 import { aprenderApelido, conversaNova, deveIgnorar, enderecos, filtrarChaves, filtrarEventos, liberada } from './crivo.js'
 import { registroMudo } from './diagnostico.js'
-import { type Conversa, conversasDoPacote, guardaUltima, nomes, type Pacote, PACOTES_INICIAIS, PUSH_NAME } from './sugestoes.js'
+import { type Conversa, conversasDoPacote, nomes, type Pacote, PACOTES_INICIAIS, PUSH_NAME } from './sugestoes.js'
 import { summarizeMessage } from './serialize.js'
 
 interface ContactLite {
@@ -323,6 +323,8 @@ export class Session extends EventEmitter {
 	private esquecerLista?: NodeJS.Timeout
 	private enviarDepois?: NodeJS.Timeout
 	private agendaPedida = false
+	/** Quando esta conexão foi pareada (só na leitura do QR; some se o hub reinicia). */
+	private pareadoEm?: string
 	private readonly ancoras = new Map<string, (m: RawMessage) => void>()
 	private comparacao: Promise<void> = Promise.resolve()
 	private andamento?: Omit<AndamentoComparacao, 'sugeridas'>
@@ -468,8 +470,7 @@ export class Session extends EventEmitter {
 			nomes((pacote.contacts ?? []).map(c => ({ id: c.id, nome: c.notify }))).forEach((n, j) => this.perfis.set(j, n))
 		}
 
-		const comUltima = guardaUltima(this.sock?.authState.creds.platform)
-		for (const c of conversasDoPacote(pacote, this.eu(), comUltima)) {
+		for (const c of conversasDoPacote(pacote, this.eu())) {
 			const antes = this.conversas.get(c.jid)
 			// Os pacotes repetem a conversa com mensagens mais velhas: vale a mais nova.
 			this.conversas.set(c.jid, antes && antes.em >= c.em ? { ...c, ...antes, alt: antes.alt ?? c.alt } : { ...antes, ...c })
@@ -528,7 +529,8 @@ export class Session extends EventEmitter {
 				sessionId: this.id,
 				event: 'crivo.sugeridas',
 				timestamp: new Date().toISOString(),
-				data: { conversas }
+				// O app puxa de novo o histórico das liberadas a cada leitura do QR.
+				data: { conversas, pareamento: this.pareadoEm }
 			})
 			if (ok) {
 				for (const c of conversas) {
@@ -1024,6 +1026,7 @@ export class Session extends EventEmitter {
 		// O QR acabou de ser lido: a tela de progresso já pode começar.
 		if (update.isNewLogin && this.meta.crivo) {
 			this.esquecer()
+			this.pareadoEm = new Date().toISOString()
 			this.andamentoAtual()
 		}
 
