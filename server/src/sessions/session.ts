@@ -144,6 +144,8 @@ export interface ReadHistoryOptions {
 	days?: number
 	/** also return the anchor message itself (the phone only sends what is OLDER than it) */
 	includeAnchor?: boolean
+	/** marca do que vai ao webhook (padrão `card`) */
+	origin?: 'card' | 'arquivo'
 }
 
 export interface ReadHistoryResult {
@@ -161,7 +163,10 @@ export interface ReadHistoryResult {
 }
 
 /** Who asked for an on-demand history reply — echoed on the forwarded batches. */
-export type HistoryOrigin = 'card' | 'backfill'
+/** `arquivo`: conversa antiga trazida em massa, que o app só guarda (sem card e sem IA). */
+export type HistoryOrigin = 'card' | 'backfill' | 'arquivo'
+/** A resposta atrasada de um pedido `arquivo` ainda sai marcada por este tempo. */
+const ATRASO_ARQUIVO_MS = 12 * 3_600_000
 
 interface PendingOnDemand {
 	origin: HistoryOrigin
@@ -1280,7 +1285,7 @@ export class Session extends EventEmitter {
 	private registerPending(origin: HistoryOrigin, jids: string[], resolve?: PendingOnDemand['resolve']): string {
 		const now = Date.now()
 		for (const [key, p] of this.pending) {
-			if (now - p.at > 5 * 60_000) {
+			if (now - p.at > (p.origin === 'arquivo' ? ATRASO_ARQUIVO_MS : 5 * 60_000)) {
 				this.pending.delete(key)
 			}
 		}
@@ -1625,7 +1630,13 @@ export class Session extends EventEmitter {
 			settle(msgs)
 		)
 		const timer = setTimeout(() => {
-			this.pending.delete(token)
+			const p = this.pending.get(token)
+			if (p?.origin === 'arquivo') {
+				p.resolve = undefined
+			} else {
+				this.pending.delete(token)
+			}
+
 			settle(undefined)
 		}, opts.timeoutMs ?? config.backfill.timeoutMs)
 		try {
@@ -1736,7 +1747,7 @@ export class Session extends EventEmitter {
 
 			const reply = await this.onDemandAndWait(anchor, {
 				count,
-				origin: 'card',
+				origin: opts.origin ?? 'card',
 				timeoutMs: Math.min(config.backfill.timeoutMs, Math.max(remaining, 5000))
 			})
 			if (!reply) {
