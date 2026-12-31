@@ -320,3 +320,25 @@ test('o histórico é pedido pelo número, mesmo quando a conversa é conhecida 
 	await x.pedirHistorico(50, ancora)
 	assert.deepEqual(pedidos, [ANA, '111@lid'])
 })
+
+test('pedido de arquivo: a resposta sai marcada, mesmo atrasada e depois de outra', async () => {
+	const s = await new SessionManager().create({ id: 'dono6' })
+	let n = 0
+	const x = s as unknown as { sock: unknown; status: string; onDemandAndWait(a: object, o: object): Promise<unknown>; settlePending(d: object): string | undefined }
+	x.sock = {
+		signalRepository: { lidMapping: { getPNForLID: async () => null, getLIDForPN: async () => null } },
+		fetchMessageHistory: async () => `R${++n}`,
+		end: () => undefined
+	}
+	x.status = 'open'
+	const a = { id: 'A', fromMe: false, timestamp: 9, remoteJid: ANA }
+	const chega = (id: string) => x.settlePending({ syncType: 6, peerDataRequestSessionId: id, messages: [{ key: { remoteJid: ANA } }] })
+	assert.equal(await x.onDemandAndWait(a, { origin: 'arquivo', timeoutMs: 20 }), undefined)
+	const segundo = x.onDemandAndWait(a, { origin: 'arquivo', timeoutMs: 2_000 })
+	await new Promise(r => setTimeout(r, 20))
+	assert.equal(chega('R1'), 'arquivo')
+	assert.equal(chega('R2'), 'arquivo')
+	assert.equal((await segundo as unknown[]).length, 1)
+	assert.equal(await x.onDemandAndWait(a, { origin: 'card', timeoutMs: 20 }), undefined)
+	assert.equal(chega('R3'), undefined)
+})

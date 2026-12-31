@@ -584,7 +584,7 @@ export const createApiRouter = (manager: SessionManager): Router => {
 		'/sessions/:id/chats/:jid/history',
 		sensitiveLimiter,
 		asyncHandler(async (req, res) => {
-			const { count, anchor, full, maxPages, days, includeAnchor } = req.body ?? {}
+			const { count, anchor, full, maxPages, days, includeAnchor, origin } = req.body ?? {}
 			const bad = (field: string) => {
 				throw new Boom(`Invalid \`${field}\``, { statusCode: 400 })
 			}
@@ -627,7 +627,8 @@ export const createApiRouter = (manager: SessionManager): Router => {
 				full: full === true || full === 'true',
 				maxPages: num(maxPages, 'maxPages', 1, 200),
 				days: num(days, 'days', 0, 36500),
-				includeAnchor: includeAnchor === true
+				includeAnchor: includeAnchor === true,
+				origin: origin === 'arquivo' ? 'arquivo' : 'card'
 			})
 			res.json(result)
 		})
