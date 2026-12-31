@@ -292,3 +292,21 @@ test('a última mensagem vai uma vez ao app e sai da memória', async () => {
 	assert.equal(x.conversas.get(ANA)!.ultima, undefined)
 	assert.ok(!(await lerTudo(join(config.dataDir, s.id))).includes('texto'))
 })
+
+test('o histórico é pedido pelo número, mesmo quando a conversa é conhecida pelo LID', async () => {
+	const s = await new SessionManager().create({ id: 'dono5' })
+	const pedidos: string[] = []
+	let numero: string | null = ANA.replace('@', ':0@')
+	const x = s as unknown as { sock: unknown; status: string; pedirHistorico(n: number, a: object): Promise<string> }
+	x.sock = {
+		signalRepository: { lidMapping: { getPNForLID: async () => numero, getLIDForPN: async () => null } },
+		fetchMessageHistory: async (_n: number, k: { remoteJid: string }) => (pedidos.push(k.remoteJid), 'R'),
+		end: () => undefined
+	}
+	x.status = 'open'
+	const ancora = { id: 'A', fromMe: false, timestamp: 9, remoteJid: '111@lid' }
+	await x.pedirHistorico(50, ancora)
+	numero = null
+	await x.pedirHistorico(50, ancora)
+	assert.deepEqual(pedidos, [ANA, '111@lid'])
+})
