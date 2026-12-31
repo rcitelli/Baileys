@@ -1382,6 +1382,22 @@ export class Session extends EventEmitter {
 		}
 	}
 
+	/**
+	 * As conversas mais recentes com as últimas mensagens, sem ler o QR de novo. Só em linha com
+	 * crivo: a resposta é aberta na memória e sai em `crivo.sugeridas` (ver `compararPacotes`).
+	 */
+	async pedirRecentes(conversas: number, mensagens: number): Promise<{ requestId: string }> {
+		const sock = this.requireSock()
+		if (!this.meta.crivo) {
+			throw new Boom('Só para linha com crivo', { statusCode: 409 })
+		}
+
+		this.andamentoAtual()
+		const requestId = await sock.fetchRecentConversations(conversas, mensagens)
+		logger.info({ session: this.id, conversas, mensagens }, 'crivo: conversas recentes pedidas ao celular')
+		return { requestId }
+	}
+
 	/** Ask the phone for the WHOLE history, without re-pairing (see block comment). */
 	async requestFullHistory(days?: number): Promise<FullSyncStatus> {
 		const sock = this.requireSock()

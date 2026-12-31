@@ -45,7 +45,9 @@ Quando o projeto original tem uma correção importante que ainda não chegou ao
 trazida para cá **sem alterar o conteúdo**. Assim, quando o upstream lançar a versão, o merge
 tende a ser trivial.
 
-No momento, nenhuma: as duas que existiam (#2751, assinaturas, e a versão do WhatsApp Web) já
+- **Conversas recentes sob pedido** (#3286, `fetchRecentConversations`, no upstream desde 22/12/2026): some na próxima sincronização.
+
+As duas que existiam (#2751, assinaturas, e a versão do WhatsApp Web) já
 estão no upstream desde a sincronização com a **v7.2.4** (19/12/2026).
 
 ## Correções nossas na biblioteca

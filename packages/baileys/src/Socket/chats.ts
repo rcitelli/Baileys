@@ -1633,7 +1633,11 @@ export const makeChatsSocket = (config: SocketConfig) => {
 		}
 
 		// State machine: decide on sync and flush
-		if (historyMsg && syncState === SyncState.AwaitingInitialSync) {
+		// an answer to one of our own requests is not the initial sync
+		const isOnDemandHistory =
+			historyMsg?.syncType === proto.Message.HistorySyncType.ON_DEMAND ||
+			historyMsg?.syncType === proto.Message.HistorySyncType.RECENT_CONVERSATIONS_ON_DEMAND
+		if (historyMsg && !isOnDemandHistory && syncState === SyncState.AwaitingInitialSync) {
 			if (awaitingSyncTimeout) {
 				clearTimeout(awaitingSyncTimeout)
 				awaitingSyncTimeout = undefined

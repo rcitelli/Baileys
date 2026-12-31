@@ -650,6 +650,18 @@ export const createApiRouter = (manager: SessionManager): Router => {
 		})
 	)
 
+	// Conversas recentes com as últimas mensagens, sem re-parear (linha com crivo).
+	router.post(
+		'/sessions/:id/history/recent',
+		sensitiveLimiter,
+		asyncHandler(async (req, res) => {
+			const inteiro = (v: unknown, padrao: number, max: number) => Math.min(Math.max(Math.floor(Number(v)) || padrao, 1), max)
+			const { conversas, mensagens } = req.body ?? {}
+			const r = await getScoped(req, req.params.id!).pedirRecentes(inteiro(conversas, 10, 1000), inteiro(mensagens, 10, 50))
+			res.status(202).json({ requested: true, ...r })
+		})
+	)
+
 	// Chat-by-chat backfill WITHOUT re-pairing: pages older messages (50 per request)
 	// for every chat with a known message, up to `days`. Runs in the background.
 	router.post(

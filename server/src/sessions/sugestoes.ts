@@ -47,8 +47,12 @@ export interface Pacote {
 }
 
 export const PUSH_NAME = 4
-/** INITIAL_BOOTSTRAP, FULL e RECENT trazem as conversas; PUSH_NAME, os nomes de perfil. */
-export const PACOTES_INICIAIS: readonly number[] = [0, 2, 3, PUSH_NAME]
+const RECENTES = 9
+/**
+ * INITIAL_BOOTSTRAP, FULL e RECENT trazem as conversas; PUSH_NAME, os nomes de perfil;
+ * RECENT_CONVERSATIONS_ON_DEMAND responde a `pedirRecentes`, sem QR.
+ */
+export const PACOTES_INICIAIS: readonly number[] = [0, 2, 3, PUSH_NAME, RECENTES]
 
 const segundos = (t: Tempo): number => {
 	const n = t && typeof t === 'object' ? (t.toNumber?.() ?? t.low) : Number(t)

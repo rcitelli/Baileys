@@ -140,6 +140,7 @@ curl -X POST https://api.wpp.elosolar.com.br/api/sessions/vendas/send \\
 | GET | \`/api/sessions/:id/contacts\` | Contatos conhecidos (ao vivo, em memória — não persistido). |
 | GET | \`/api/sessions/:id/chats\` | Conversas conhecidas (ao vivo, em memória). |
 | GET | \`/api/sessions/:id/history?limit=100\` | Histórico de interações — **metadados apenas** (sem conteúdo). |
+| POST | \`/api/sessions/:id/history/recent\` | **Conversas recentes sem re-parear** (só linha com crivo). Body: \`{ conversas?: 10, mensagens?: 10 }\`. Responde \`202\`; a lista sai em \`crivo.sugeridas\`, com \`ultima\`. |
 | POST | \`/api/sessions/:id/history/full\` | **Histórico completo sem re-parear**: pede ao celular todo o histórico (\`FULL_HISTORY_SYNC_ON_DEMAND\`). Body: \`{ days? }\`. Responde \`202\`; o histórico chega pelo webhook \`messaging-history.set\`. A resposta do celular (aceitou/recusou) aparece em \`/history/sync\`. |
 | POST | \`/api/sessions/:id/history/backfill\` | **Backfill sem re-parear**: para cada conversa com alguma mensagem conhecida, busca as mais antigas de 50 em 50 até \`days\` (padrão \`BACKFILL_DAYS\`=90). Body: \`{ days?, anchors?, maxPagesPerChat?, intervalMs? }\` — \`anchors\` (\`[{ remoteJid, id, fromMe, timestamp }]\`) acrescenta conversas que o servidor não conhece. Roda em segundo plano; os lotes chegam com \`origin: "backfill"\`. |
 | DELETE | \`/api/sessions/:id/history/backfill\` | Interrompe o backfill em andamento. |

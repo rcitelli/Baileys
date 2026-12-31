@@ -228,6 +228,16 @@ test('ao parear, a lista de conversas do celular sai com nome e sem texto', asyn
 	assert.ok(inicio && ultimo)
 	assert.deepEqual(contagem, { pacotes: 4, abertos: 4, falhas: 0, progresso: undefined, sugeridas: 2 })
 
+	// Conversas recentes, sem QR: a resposta passa pelo mesmo caminho e traz a última mensagem.
+	const pediu: number[][] = []
+	Object.assign(sock, { fetchRecentConversations: async (...n: number[]) => (pediu.push(n), 'R') })
+	assert.deepEqual(await s.pedirRecentes(20, 5), { requestId: 'R' })
+	assert.deepEqual(pediu, [[20, 5]])
+	await sock.processar(pacote([{ id: BIA, messages: [m(BIA, 'B9', 900)] }], 9))
+	await espera()
+	const recente = (recebidos.pop()!.data as { conversas: Array<{ ultima?: { key: { id: string } } }> }).conversas
+	assert.deepEqual(recente.map(c => c.ultima?.key.id), ['B9'])
+
 	// Um "pacote" vindo de outra pessoa é ignorado.
 	const falso = pacote([{ id: '5511966666666@s.whatsapp.net', messages: [m('5511966666666@s.whatsapp.net', 'F', 9)] }])
 	falso['messages.upsert'].messages[0]!.key.fromMe = false
