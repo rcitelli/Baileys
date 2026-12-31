@@ -1215,7 +1215,7 @@ export class Session extends EventEmitter {
 		anchor?: HistoryAnchor,
 		origin: HistoryOrigin = 'card'
 	): Promise<{ requestId: string; jid: string; anchor: HistoryAnchor }> {
-		const sock = this.requireSock()
+		this.requireSock()
 		await this.exigirLiberada(target)
 		if (anchor?.remoteJid) {
 			await this.exigirLiberada(anchor.remoteJid)
@@ -1249,12 +1249,7 @@ export class Session extends EventEmitter {
 		const token = this.registerPending(origin, await this.chatJidCandidates(jid))
 		let requestId: string
 		try {
-			requestId = await sock.fetchMessageHistory(
-				n,
-				{ remoteJid: jid, fromMe: chosen.fromMe, id: chosen.id },
-				// the protocol field is oldestMsgTimestampMs — anchors are kept in seconds
-				chosen.timestamp * 1000
-			)
+			requestId = await this.pedirHistorico(n, { ...chosen, remoteJid: jid })
 		} catch (error) {
 			this.pending.delete(token)
 			throw error
@@ -1588,11 +1583,25 @@ export class Session extends EventEmitter {
 	}
 
 	/** One on-demand request, resolved with the phone's reply (or undefined on timeout). */
+	/**
+	 * O celular ignora o pedido de conversa individual endereçado pelo LID e responde ao do
+	 * número (medido em 31/12/2026; mesmo relato em mautrix/whatsapp#969).
+	 */
+	private async pedirHistorico(count: number, a: HistoryAnchor): Promise<string> {
+		const enderecos = await this.chatJidCandidates(a.remoteJid!)
+		return this.requireSock().fetchMessageHistory(
+			count,
+			{ remoteJid: enderecos.find(j => isPnUser(j)) ?? a.remoteJid!, fromMe: a.fromMe, id: a.id },
+			// the protocol field is oldestMsgTimestampMs — anchors are kept in seconds
+			a.timestamp * 1000
+		)
+	}
+
 	private async onDemandAndWait(
 		anchor: HistoryAnchor,
 		opts: { count?: number; origin?: HistoryOrigin; timeoutMs?: number } = {}
 	): Promise<RawMessage[] | undefined> {
-		const sock = this.requireSock()
+		this.requireSock()
 		const jid = anchor.remoteJid!
 		let settle!: (messages: RawMessage[] | undefined) => void
 		const reply = new Promise<RawMessage[] | undefined>(r => (settle = r))
@@ -1604,12 +1613,7 @@ export class Session extends EventEmitter {
 			settle(undefined)
 		}, opts.timeoutMs ?? config.backfill.timeoutMs)
 		try {
-			const requestId = await sock.fetchMessageHistory(
-				opts.count ?? MAX_ON_DEMAND,
-				{ remoteJid: jid, fromMe: anchor.fromMe, id: anchor.id },
-				// the protocol field is oldestMsgTimestampMs — anchors are kept in seconds
-				anchor.timestamp * 1000
-			)
+			const requestId = await this.pedirHistorico(opts.count ?? MAX_ON_DEMAND, anchor)
 			const entry = this.pending.get(token)
 			if (entry) {
 				entry.requestId = requestId
