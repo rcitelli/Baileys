@@ -5,10 +5,13 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { Boom } from '@hapi/boom'
 import makeWASocket, {
 	type AnyMessageContent,
+	type BaileysEventMap,
 	Browsers,
 	type ConnectionState,
+	decryptMediaRetryData,
 	DisconnectReason,
 	downloadAndProcessHistorySyncNotification,
+	encryptMediaRetryRequest,
 	generateMessageIDV2,
 	generateWAMessageFromContent,
 	getContentType,
@@ -51,6 +54,9 @@ import { aprenderApelido, conversaNova, deveIgnorar, enderecos, filtrarChaves, f
 import { registroMudo } from './diagnostico.js'
 import { type Conversa, conversasDoPacote, nomes, type Pacote, PACOTES_INICIAIS, PUSH_NAME } from './sugestoes.js'
 import { summarizeMessage } from './serialize.js'
+
+/** Quanto se espera o celular reenviar um arquivo (ele o sobe inteiro antes de responder). */
+const REENVIO_MS = 40_000
 
 interface ContactLite {
 	id: string
@@ -1600,6 +1606,69 @@ export class Session extends EventEmitter {
 			this.backfill.finishedAt = new Date().toISOString()
 			this.backfill.stoppedReason = reason
 			logger.info({ session: this.id, ...this.backfill }, 'history backfill finished')
+		}
+	}
+
+	/**
+	 * O WhatsApp apaga o arquivo do servidor dele depois de umas semanas; o celular ainda o tem.
+	 * Pede que o celular o envie de novo e devolve o endereço novo, ou o motivo de não ter vindo.
+	 */
+	async reenviarMidia(
+		target: string,
+		m: { id: string; fromMe: boolean; mediaKey: string }
+	): Promise<{ directPath?: string; falha?: string }> {
+		await this.exigirLiberada(target)
+		const sock = this.requireSock()
+		const enderecos = await this.chatJidCandidates(target)
+		let falha = 'sem_resposta'
+		for (const jid of enderecos.sort((a, b) => Number(isPnUser(b)) - Number(isPnUser(a)))) {
+			const r = await this.pedirReenvio(sock, { remoteJid: jid, id: m.id, fromMe: m.fromMe }, m.mediaKey)
+			if (r.directPath || r.falha === 'sem_resposta') {
+				return r
+			}
+
+			falha = r.falha ?? falha
+		}
+
+		return { falha }
+	}
+
+	private async pedirReenvio(
+		sock: WASocket,
+		key: WAMessageKey,
+		mediaKey: string
+	): Promise<{ directPath?: string; falha?: string }> {
+		let fim!: (r: { directPath?: string; falha?: string }) => void
+		const resposta = new Promise<{ directPath?: string; falha?: string }>(r => (fim = r))
+		const ouvir = (avisos: BaileysEventMap['messages.media-update']) => {
+			const a = avisos.find(x => x.key.id === key.id)
+			if (!a) {
+				return
+			}
+
+			if (!a.media) {
+				fim({ falha: `erro_${(a.error as Boom | undefined)?.output?.statusCode ?? 0}` })
+				return
+			}
+
+			try {
+				const d = decryptMediaRetryData(a.media, mediaKey, key.id!)
+				fim(d.directPath ? { directPath: d.directPath } : { falha: proto.MediaRetryNotification.ResultType[d.result ?? 0] })
+			} catch {
+				fim({ falha: 'ilegivel' })
+			}
+		}
+
+		sock.ev.on('messages.media-update', ouvir)
+		const prazo = setTimeout(() => fim({ falha: 'sem_resposta' }), REENVIO_MS)
+		try {
+			await sock.sendNode(encryptMediaRetryRequest(key, mediaKey, sock.authState.creds.me!.id))
+			const r = await resposta
+			logger.info({ session: this.id, veio: Boolean(r.directPath), falha: r.falha }, 'mídia: reenvio pedido ao celular')
+			return r
+		} finally {
+			clearTimeout(prazo)
+			sock.ev.off('messages.media-update', ouvir)
 		}
 	}
 
