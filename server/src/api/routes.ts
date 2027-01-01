@@ -634,6 +634,21 @@ export const createApiRouter = (manager: SessionManager): Router => {
 		})
 	)
 
+	// Arquivo que já saiu do servidor do WhatsApp: o celular o envia de novo.
+	router.post(
+		'/sessions/:id/chats/:jid/media/retry',
+		asyncHandler(async (req, res) => {
+			const { id, fromMe, mediaKey } = req.body ?? {}
+			if (typeof id !== 'string' || !id || typeof mediaKey !== 'string' || Buffer.from(mediaKey, 'base64').length !== 32) {
+				throw new Boom('Informe `id` e `mediaKey` (base64)', { statusCode: 400 })
+			}
+
+			res.json(
+				await getScoped(req, req.params.id!).reenviarMidia(req.params.jid!, { id, fromMe: fromMe === true, mediaKey })
+			)
+		})
+	)
+
 	// Full history WITHOUT re-pairing: one FULL_HISTORY_SYNC_ON_DEMAND request to the
 	// phone. Asynchronous — history arrives via the `messaging-history.set` webhook;
 	// the phone's answer (accepted/declined) shows up in GET /history/sync.

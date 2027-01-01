@@ -146,6 +146,7 @@ curl -X POST https://api.wpp.elosolar.com.br/api/sessions/vendas/send \\
 | DELETE | \`/api/sessions/:id/history/backfill\` | Interrompe o backfill em andamento. |
 | GET | \`/api/sessions/:id/history/sync\` | Estado: \`{ platform, full, backfill }\` — resposta do celular ao pedido completo e progresso do backfill (conversas, pedidos, mensagens, timeouts). |
 | POST | \`/api/sessions/:id/chats/:jid/history\` | **Lê o histórico de uma conversa e devolve na resposta** (não só pelo webhook). Pagina para trás a partir da mensagem mais antiga conhecida; com \`full: true\`, segue até o início da conversa. Detalhes abaixo. |
+| POST | \`/api/sessions/:id/chats/:jid/media/retry\` | Arquivo que já saiu do servidor do WhatsApp: pede ao celular que o envie de novo. Body: \`{ id, fromMe, mediaKey }\`. Devolve \`{ directPath }\` ou \`{ falha }\` (\`NOT_FOUND\` = não está mais no celular; \`sem_resposta\`). |
 | POST | \`/api/sessions/:id/history/fetch\` | Pede ao celular mensagens **mais antigas** de uma conversa (até 50 por pedido). Body: \`{ jid \\| to, count?, anchor? }\`. Responde \`202\`; as mensagens chegam **depois**, pelo webhook \`messaging-history.set\` (\`syncType\` 6). \`anchor\` = \`{ id, fromMe, timestamp }\` de uma mensagem que você já tem; sem ele, o servidor usa a mais antiga que conhece da conversa. |
 
 Registro de histórico:

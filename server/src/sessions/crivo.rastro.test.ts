@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
 import { deflateSync } from 'node:zlib'
-import { proto } from '../wa.js'
+import { aesEncryptGCM, hkdf, proto } from '../wa.js'
 import { conversasDoPacote } from './sugestoes.js'
 
 // A sessão de verdade, com um socket de mentira: o que uma conversa não liberada deixa no
@@ -341,4 +341,42 @@ test('pedido de arquivo: a resposta sai marcada, mesmo atrasada e depois de outr
 	assert.equal((await segundo as unknown[]).length, 1)
 	assert.equal(await x.onDemandAndWait(a, { origin: 'card', timeoutMs: 20 }), undefined)
 	assert.equal(chega('R3'), undefined)
+})
+
+test('reenvio de arquivo: devolve o endereço novo, diz por que não veio e respeita o crivo', async () => {
+	const s = await new SessionManager().create({ id: 'reenvio' })
+	s.setCrivo({ liberados: [ANA], apelidos: {} })
+	const ev = new EventEmitter()
+	const mediaKey = Buffer.alloc(32, 7).toString('base64')
+	let resultado = proto.MediaRetryNotification.ResultType.SUCCESS
+	const pedidos: string[] = []
+	Object.assign(s, {
+		status: 'open',
+		sock: {
+			end: () => undefined,
+			ev,
+			authState: { creds: { me: { id: '5511900000000:7@s.whatsapp.net' } } },
+			signalRepository: { lidMapping: { getLIDForPN: async () => null, getPNForLID: async () => null } },
+			sendNode: async (no: { attrs: { id: string }; content: Array<{ tag: string; attrs: { jid: string } }> }) => {
+				pedidos.push(no.content.find(c => c.tag === 'rmr')!.attrs.jid)
+				const ok = resultado === proto.MediaRetryNotification.ResultType.SUCCESS
+				const claro = proto.MediaRetryNotification.encode({
+					stanzaId: no.attrs.id,
+					directPath: ok ? '/v/novo' : undefined,
+					result: resultado
+				}).finish()
+				const iv = Buffer.alloc(12, 1)
+				const chave = hkdf(Buffer.from(mediaKey, 'base64'), 32, { info: 'WhatsApp Media Retry Notification' })
+				const ciphertext = aesEncryptGCM(claro, chave, iv, Buffer.from(no.attrs.id))
+				ev.emit('messages.media-update', [{ key: { id: no.attrs.id }, media: { ciphertext, iv } }])
+			}
+		}
+	})
+	const m = { id: 'M1', fromMe: false, mediaKey }
+	assert.deepEqual(await s.reenviarMidia(ANA, m), { directPath: '/v/novo' })
+	resultado = proto.MediaRetryNotification.ResultType.NOT_FOUND
+	assert.deepEqual(await s.reenviarMidia(ANA, m), { falha: 'NOT_FOUND' })
+	assert.deepEqual(pedidos, [ANA, ANA])
+	assert.equal(ev.listenerCount('messages.media-update'), 0)
+	await assert.rejects(s.reenviarMidia('5511922222222@s.whatsapp.net', m), /não liberada/)
 })
