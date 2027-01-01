@@ -1620,17 +1620,9 @@ export class Session extends EventEmitter {
 		await this.exigirLiberada(target)
 		const sock = this.requireSock()
 		const enderecos = await this.chatJidCandidates(target)
-		let falha = 'sem_resposta'
-		for (const jid of enderecos.sort((a, b) => Number(isPnUser(b)) - Number(isPnUser(a)))) {
-			const r = await this.pedirReenvio(sock, { remoteJid: jid, id: m.id, fromMe: m.fromMe }, m.mediaKey)
-			if (r.directPath || r.falha === 'sem_resposta') {
-				return r
-			}
-
-			falha = r.falha ?? falha
-		}
-
-		return { falha }
+		// Pelo número, como o histórico (ver `pedirHistorico`): pelo LID o celular não responde.
+		const remoteJid = enderecos.find(j => isPnUser(j)) ?? enderecos[0]!
+		return this.pedirReenvio(sock, { remoteJid, id: m.id, fromMe: m.fromMe }, m.mediaKey)
 	}
 
 	private async pedirReenvio(
